@@ -8,6 +8,7 @@ import { Density, Mode } from "@cloudscape-design/global-styles";
 import { FC, useMemo } from "react";
 
 import { useAppContext } from "@amzn/innovation-sandbox-frontend/components/AppContext/context";
+import { getHighestRoleLabel } from "@amzn/innovation-sandbox-frontend/helpers/role-labels";
 import {
   getUserEmail,
   getUserLabel,
@@ -98,10 +99,12 @@ export const NavHeader: FC<NavHeaderProps> = ({
     ];
 
     if (user) {
+      const email = getUserEmail(user);
+      const roleLabel = getHighestRoleLabel(user.roles);
       menu.push({
         type: "menu-dropdown",
         text: getUserLabel(user),
-        description: getUserEmail(user),
+        description: roleLabel ? `${email} · ${roleLabel}` : email,
         iconName: "user-profile",
         items: [{ id: "exit", text: "Exit" }],
         onItemClick: onExit,
