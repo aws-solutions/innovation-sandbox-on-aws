@@ -5,6 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-10
+
+### Fixed
+
+- Prevented permission-set rows from reordering during selection
+- Prevented concurrent lease lifecycle updates from overwriting newer state
+- Added recoverable UI error pages that preserve navigation and hide raw errors
+
+### Security
+
+- Upgraded React and React Router dependencies and removed the legacy Northstar dependency to mitigate:
+  - `react-router`: [CVE-2026-53666](https://nvd.nist.gov/vuln/detail/CVE-2026-53666)
+  - `react-router`: [CVE-2026-53669](https://nvd.nist.gov/vuln/detail/CVE-2026-53669)
+- Updated transitive dependencies to mitigate:
+  - `cross-spawn`: [CVE-2026-137199](https://nvd.nist.gov/vuln/detail/CVE-2026-137199)
+  - `terser`: [CVE-2026-140012](https://nvd.nist.gov/vuln/detail/CVE-2026-140012)
+  - `ws`: [CVE-2026-140009](https://nvd.nist.gov/vuln/detail/CVE-2026-140009)
+- Removed `glob` from the dependency tree to mitigate:
+  - [CVE-2026-118773](https://nvd.nist.gov/vuln/detail/CVE-2026-118773)
+  - [CVE-2026-144291](https://nvd.nist.gov/vuln/detail/CVE-2026-144291)
+- Updated the frontend linter's `minimatch` to 11.0.12 to mitigate [CVE-2026-141514](https://nvd.nist.gov/vuln/detail/CVE-2026-141514)
+- Refreshed the pinned Amazon Linux 2023 minimal base images for account cleanup and the sandbox agent runtime to mitigate:
+  - `glibc`: [CVE-2026-84243](https://nvd.nist.gov/vuln/detail/CVE-2026-84243)
+  - `gpgme`: [CVE-2026-129975](https://nvd.nist.gov/vuln/detail/CVE-2026-129975)
+  - `krb5-libs`: [CVE-2026-71199](https://nvd.nist.gov/vuln/detail/CVE-2026-71199)
+  - `krb5-libs`: [CVE-2026-71200](https://nvd.nist.gov/vuln/detail/CVE-2026-71200)
+  - `krb5-libs`: [CVE-2026-107364](https://nvd.nist.gov/vuln/detail/CVE-2026-107364)
+  - `krb5-libs`: [CVE-2026-112319](https://nvd.nist.gov/vuln/detail/CVE-2026-112319)
+  - `krb5-libs`: [CVE-2026-112320](https://nvd.nist.gov/vuln/detail/CVE-2026-112320)
+  - `krb5-libs`: [CVE-2026-112321](https://nvd.nist.gov/vuln/detail/CVE-2026-112321)
+  - `krb5-libs`: [CVE-2026-112322](https://nvd.nist.gov/vuln/detail/CVE-2026-112322)
+  - `krb5-libs`: [CVE-2026-112323](https://nvd.nist.gov/vuln/detail/CVE-2026-112323)
+  - `krb5-libs`: [CVE-2026-119079](https://nvd.nist.gov/vuln/detail/CVE-2026-119079)
+  - `libzstd`: [CVE-2026-124851](https://nvd.nist.gov/vuln/detail/CVE-2026-124851)
+  - `openssl`: [CVE-2026-35190](https://nvd.nist.gov/vuln/detail/CVE-2026-35190)
+  - `openssl`: [CVE-2026-84785](https://nvd.nist.gov/vuln/detail/CVE-2026-84785)
+  - `openssl`: [CVE-2026-84786](https://nvd.nist.gov/vuln/detail/CVE-2026-84786)
+  - `openssl`: [CVE-2026-88822](https://nvd.nist.gov/vuln/detail/CVE-2026-88822)
+  - `openssl`: [CVE-2026-88823](https://nvd.nist.gov/vuln/detail/CVE-2026-88823)
+  - `openssl`: [CVE-2026-95691](https://nvd.nist.gov/vuln/detail/CVE-2026-95691)
+  - `openssl`: [CVE-2026-95692](https://nvd.nist.gov/vuln/detail/CVE-2026-95692)
+  - `openssl`: [CVE-2026-107493](https://nvd.nist.gov/vuln/detail/CVE-2026-107493)
+  - `openssl`: [CVE-2026-107494](https://nvd.nist.gov/vuln/detail/CVE-2026-107494)
+  - `openssl`: [CVE-2026-107496](https://nvd.nist.gov/vuln/detail/CVE-2026-107496)
+  - `openssl`: [CVE-2026-121482](https://nvd.nist.gov/vuln/detail/CVE-2026-121482)
+  - `sqlite-libs`: [CVE-2026-119586](https://nvd.nist.gov/vuln/detail/CVE-2026-119586)
+
 ## [1.4.0] - 2026-11-24
 
 ### Added

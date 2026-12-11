@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # To update: docker manifest inspect public.ecr.aws/amazonlinux/amazonlinux:2023-minimal | jq -r '.manifests[] | select(.platform.architecture=="amd64") | .digest'
-ARG BASE_IMAGE_DIGEST=sha256:afd87b5236fd9ac2df727ce1c65cd22e0bd72ff105656166c5024e1768e8ab75
+ARG BASE_IMAGE_DIGEST=sha256:a94c1bf58d6b2bfea28d95c1e472431fb492ab3267d91ff0a79100c68f888fbc
 
 # Build aws-nuke from source
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal@${BASE_IMAGE_DIGEST} AS builder

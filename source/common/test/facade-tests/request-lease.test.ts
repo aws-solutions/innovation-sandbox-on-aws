@@ -3,7 +3,10 @@
 
 import { PersistedBlueprintWithStackSets } from "@amzn/innovation-sandbox-commons/data/blueprint/blueprint.js";
 import { PaginatedQueryResult } from "@amzn/innovation-sandbox-commons/data/common-types.js";
-import { PersistedLeaseTemplateSchema } from "@amzn/innovation-sandbox-commons/data/lease-template/lease-template.js";
+import {
+  PersistedLeaseTemplate,
+  PersistedLeaseTemplateSchema,
+} from "@amzn/innovation-sandbox-commons/data/lease-template/lease-template.js";
 import {
   PersistedMonitoredLease,
   PersistedMonitoredLeaseSchema,
@@ -16,7 +19,10 @@ import {
 } from "@amzn/innovation-sandbox-commons/data/sandbox-account/sandbox-account.js";
 import { LeaseApprovedEvent } from "@amzn/innovation-sandbox-commons/events/lease-approved-event.js";
 import { LeaseRequestedEvent } from "@amzn/innovation-sandbox-commons/events/lease-requested-event.js";
-import { InnovationSandbox } from "@amzn/innovation-sandbox-commons/innovation-sandbox.js";
+import {
+  InnovationSandbox,
+  NoAccountsAvailableError,
+} from "@amzn/innovation-sandbox-commons/innovation-sandbox.js";
 import { MaxAssignmentsExceededError } from "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js";
 import { IsbEventBridgeClient } from "@amzn/innovation-sandbox-commons/sdk-clients/event-bridge-client.js";
 import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
@@ -45,6 +51,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 const defaultPermissionSetArn =
   "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-user123456789012";
 const defaultPermissionSetConfig = { defaultPermissionSetArn };
+
+function generateLeaseTemplate(
+  overrides: Partial<PersistedLeaseTemplate>,
+): PersistedLeaseTemplate {
+  return generateSchemaData(PersistedLeaseTemplateSchema, {
+    leaseDurationInHours: 24,
+    ...overrides,
+  });
+}
 
 function createMockContext() {
   const context = {
@@ -188,7 +203,7 @@ describe("InnovationSandbox.requestLease()", () => {
   test("HappyPath - Request lease requiring approval ", async () => {
     const result = await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           requiresApproval: true,
         }),
         targetUser: mockUser,
@@ -218,7 +233,7 @@ describe("InnovationSandbox.requestLease()", () => {
     ] as const;
     await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           rateLimits: [...rateLimits],
           predictiveBudgetEnabled: true,
           requiresApproval: true,
@@ -253,7 +268,7 @@ describe("InnovationSandbox.requestLease()", () => {
 
     const result = await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           requiresApproval: false,
           blueprintId: null,
         }),
@@ -274,6 +289,95 @@ describe("InnovationSandbox.requestLease()", () => {
     );
   });
 
+  describe("failed auto-approval rollback", () => {
+    const requestAutoApproved = () =>
+      InnovationSandbox.requestLease(
+        {
+          leaseTemplate: generateLeaseTemplate({
+            requiresApproval: false,
+            blueprintId: null,
+          }),
+          targetUser: mockUser,
+          permissionSetConfig: defaultPermissionSetConfig,
+        },
+        mockContext,
+      );
+
+    beforeEach(() => {
+      mockContext.sandboxAccountStore.findByStatus.mockResolvedValue({
+        result: [
+          generateSchemaData(PersistedSandboxAccountSchema, {
+            status: "Available",
+          }),
+        ],
+      } as PaginatedQueryResult<PersistedSandboxAccount>);
+    });
+
+    test("conditionally deletes the lease it created when approval fails before any write", async () => {
+      mockContext.sandboxAccountStore.findByStatus.mockResolvedValue({
+        result: [],
+      } as unknown as PaginatedQueryResult<PersistedSandboxAccount>);
+      mockContext.leaseStore.deleteUnchangedPendingLease.mockResolvedValue(
+        true,
+      );
+
+      await expect(requestAutoApproved()).rejects.toThrow(
+        NoAccountsAvailableError,
+      );
+
+      const created = await vi.mocked(mockContext.leaseStore.create).mock
+        .results[0]!.value;
+      expect(
+        mockContext.leaseStore.deleteUnchangedPendingLease,
+      ).toHaveBeenCalledExactlyOnceWith(created);
+      expect(mockContext.leaseStore.delete).not.toHaveBeenCalled();
+    });
+
+    test("keeps a lease approval advanced and surfaces the publication failure", async () => {
+      const publicationError = new Error("EventBridge PutEvents throttled");
+      mockContext.isbEventBridgeClient.sendIsbEvent.mockRejectedValue(
+        publicationError,
+      );
+      mockContext.leaseStore.releaseLock.mockResolvedValue(undefined);
+      // The PUBLISH transition committed, so the stored lease is Active and
+      // the conditional delete matches nothing.
+      mockContext.leaseStore.deleteUnchangedPendingLease.mockResolvedValue(
+        false,
+      );
+
+      await expect(requestAutoApproved()).rejects.toBe(publicationError);
+
+      expect(
+        mockContext.leaseStore.applyLifecycleTransition,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          transition: expect.objectContaining({ type: "PUBLISH" }),
+        }),
+      );
+      // The rollback targets the lease as created, never the advanced one.
+      const created = await vi.mocked(mockContext.leaseStore.create).mock
+        .results[0]!.value;
+      expect(created.status).toBe("PendingApproval");
+      expect(
+        mockContext.leaseStore.deleteUnchangedPendingLease,
+      ).toHaveBeenCalledExactlyOnceWith(created);
+      expect(mockContext.leaseStore.delete).not.toHaveBeenCalled();
+    });
+
+    test("a failed rollback does not mask the approval error", async () => {
+      mockContext.sandboxAccountStore.findByStatus.mockResolvedValue({
+        result: [],
+      } as unknown as PaginatedQueryResult<PersistedSandboxAccount>);
+      mockContext.leaseStore.deleteUnchangedPendingLease.mockRejectedValue(
+        new Error("DynamoDB unavailable"),
+      );
+
+      await expect(requestAutoApproved()).rejects.toThrow(
+        NoAccountsAvailableError,
+      );
+    });
+  });
+
   test("should reject lease request when user has a lease in Provisioning status", async () => {
     const provisioningLease = generateSchemaData(
       PersistedMonitoredLeaseSchema,
@@ -291,7 +395,7 @@ describe("InnovationSandbox.requestLease()", () => {
     await expect(
       InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
           }),
           targetUser: mockUser,
@@ -320,7 +424,7 @@ describe("InnovationSandbox.requestLease()", () => {
 
       const result = (await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true, // Should be auto-approved for assignments
             blueprintId: null,
           }),
@@ -352,7 +456,7 @@ describe("InnovationSandbox.requestLease()", () => {
     test("Lease assignment without createdBy defaults to targetUser", async () => {
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
           }),
           targetUser: mockUser,
@@ -374,7 +478,7 @@ describe("InnovationSandbox.requestLease()", () => {
     await expect(
       InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
           }),
           targetUser: m2mUser,
@@ -400,7 +504,7 @@ describe("InnovationSandbox.requestLease()", () => {
 
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
           }),
@@ -440,7 +544,7 @@ describe("InnovationSandbox.requestLease()", () => {
     test("should always include owner in desiredAssignments even when no other assignments provided", async () => {
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
           }),
@@ -462,7 +566,7 @@ describe("InnovationSandbox.requestLease()", () => {
     test("should include owner even with empty assignments array", async () => {
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
           }),
@@ -490,7 +594,7 @@ describe("InnovationSandbox.requestLease()", () => {
 
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
             defaultPermissionSetArn,
@@ -532,7 +636,7 @@ describe("InnovationSandbox.requestLease()", () => {
       await expect(
         InnovationSandbox.requestLease(
           {
-            leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+            leaseTemplate: generateLeaseTemplate({
               requiresApproval: true,
               allowOwnerToShareLease: true,
             }),
@@ -560,7 +664,7 @@ describe("InnovationSandbox.requestLease()", () => {
 
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
           }),
@@ -577,7 +681,7 @@ describe("InnovationSandbox.requestLease()", () => {
     test("should denormalize allowOwnerToShareLease from template to lease", async () => {
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             allowOwnerToShareLease: true,
           }),
@@ -596,7 +700,7 @@ describe("InnovationSandbox.requestLease()", () => {
       "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-custom1234567890",
     ];
     const leaseTemplate = {
-      ...generateSchemaData(PersistedLeaseTemplateSchema, {
+      ...generateLeaseTemplate({
         requiresApproval: true,
         defaultPermissionSetArn: undefined,
         allowedPermissionSetArns,
@@ -650,7 +754,7 @@ describe("InnovationSandbox.requestLease()", () => {
     ];
     await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           requiresApproval: true,
           defaultPermissionSetArn: undefined,
           allowedPermissionSetArns: undefined,
@@ -691,7 +795,7 @@ describe("InnovationSandbox.requestLease()", () => {
     async ({ sandboxSpacesEnabled, configured, expected }) => {
       const result = await InnovationSandbox.requestLease(
         {
-          leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+          leaseTemplate: generateLeaseTemplate({
             requiresApproval: true,
             sandboxSpacesEnabled,
             bedrockTokenMonitoringEnabled: configured,
@@ -714,7 +818,7 @@ describe("InnovationSandbox.requestLease()", () => {
     ];
     const result = await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           requiresApproval: true,
           allowedModelIds,
         }),
@@ -733,7 +837,7 @@ describe("InnovationSandbox.requestLease()", () => {
     const allowedModelIds = ["global.anthropic.claude-sonnet-4-6"];
     const result = await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           requiresApproval: true,
           allowedModelIds,
           defaultModelId: "global.anthropic.claude-sonnet-4-6",
@@ -750,7 +854,7 @@ describe("InnovationSandbox.requestLease()", () => {
   test("should denormalize predictive budget fields from template to lease", async () => {
     const result = await InnovationSandbox.requestLease(
       {
-        leaseTemplate: generateSchemaData(PersistedLeaseTemplateSchema, {
+        leaseTemplate: generateLeaseTemplate({
           rateLimits: [{ basis: "HOURLY", rate: 2, action: "ALERT" }],
           predictiveBudgetEnabled: true,
           bedrockTokenMonitoringEnabled: true,

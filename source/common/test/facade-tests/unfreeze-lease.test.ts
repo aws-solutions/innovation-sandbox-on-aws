@@ -101,7 +101,7 @@ describe("InnovationSandbox.unfreezeLease()", async () => {
     // so a conflict (e.g. an in-flight FREEZE still revoking access) reported
     // failure to the caller while the lease had already flipped Frozen ->
     // Active. That left desired assignments with no records behind them.
-    mockContext.leaseStore.acquireLock.mockRejectedValue(
+    mockContext.leaseStore.applyLifecycleTransition.mockRejectedValue(
       new ResourceLockConflictError("Lock held by another operation"),
     );
 
@@ -121,44 +121,39 @@ describe("InnovationSandbox.unfreezeLease()", async () => {
     expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
   });
 
-  it("carries the acquired lock onto the status write so the put cannot erase it", async () => {
-    // See freeze-lease.test.ts: the full-item put must not drop resourceLock.
-    const acquiredLock = {
-      ownerId: "unfreeze-abc",
-      acquiredAt: "2024-12-20T08:45:00.000Z",
-      expiresAt: "2024-12-20T08:50:00.000Z",
-      meta: { intent: "UNFREEZE" as const },
-    };
-    mockContext.leaseStore.acquireLock.mockResolvedValue(acquiredLock);
-
-    await InnovationSandbox.unfreezeLease({ lease: mockLease }, mockContext);
-
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "Active",
-        resourceLock: acquiredLock,
-      }),
+  it("takes the UNFREEZE lock and sets the status in one guarded transition", async () => {
+    const result = await InnovationSandbox.unfreezeLease(
+      { lease: mockLease },
+      mockContext,
     );
+
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith({
+      lease: mockLease,
+      lockOwnerId: expect.stringMatching(/^unfreeze-/),
+      timeoutSeconds: 300,
+      transition: { type: "UNFREEZE" },
+    });
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    expect(result.oldItem).toEqual(mockLease);
+    expect(result.newItem).toMatchObject({ status: "Active" });
   });
 
-  it("releases the lock when the status transition fails", async () => {
-    // Nothing was dispatched, so the lease must not be left waiting out the
-    // 300s lock timeout.
+  it("reverts the transition when the OU move fails", async () => {
     mockContext.orgsService.moveAccount.mockRejectedValue(
       new Error("OU move failed"),
     );
-    mockContext.leaseStore.releaseLock.mockResolvedValue(undefined);
 
     await expect(
       InnovationSandbox.unfreezeLease({ lease: mockLease }, mockContext),
     ).rejects.toThrow("OU move failed");
 
-    expect(mockContext.leaseStore.releaseLock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        leaseId: mockLease.uuid,
-        userEmail: mockLease.userEmail,
-      }),
-    );
+    const [applied] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(
+      mockContext.leaseStore.revertLifecycleTransition,
+    ).toHaveBeenCalledWith(applied);
     expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
   });
 
@@ -170,15 +165,12 @@ describe("InnovationSandbox.unfreezeLease()", async () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...mockLease,
-      status: "Active",
-    });
-
-    expect(mockContext.leaseStore.acquireLock).toHaveBeenCalledWith(
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
       expect.objectContaining({
-        leaseId: mockLease.uuid,
-        meta: { intent: "UNFREEZE" },
+        lease: mockLease,
+        transition: { type: "UNFREEZE" },
       }),
     );
 

@@ -19,11 +19,11 @@
 # test checks this); each stage picks its platform from it.
 # To update: docker buildx imagetools inspect public.ecr.aws/amazonlinux/amazonlinux:2023-minimal | awk '/^Digest:/{print $2}'
 
-FROM --platform=linux/arm64 public.ecr.aws/amazonlinux/amazonlinux@sha256:8873a7cbc7c3d51d55a749c7c4c7894b7981f0514c269003c7952cf3ed550d27 AS runtime-base
+FROM --platform=linux/arm64 public.ecr.aws/amazonlinux/amazonlinux@sha256:2e4204014461fc46abcd28b6d2bf6e90ede7b4bd43b83d4a43b5bf8a55abc2b2 AS runtime-base
 
 # Node and the workspace package.json files, shared by the build and the production
 # install below, so a source edit invalidates neither npm ci.
-FROM --platform=$BUILDPLATFORM public.ecr.aws/amazonlinux/amazonlinux@sha256:8873a7cbc7c3d51d55a749c7c4c7894b7981f0514c269003c7952cf3ed550d27 AS npm-base
+FROM --platform=$BUILDPLATFORM public.ecr.aws/amazonlinux/amazonlinux@sha256:2e4204014461fc46abcd28b6d2bf6e90ede7b4bd43b83d4a43b5bf8a55abc2b2 AS npm-base
 
 RUN dnf install -y nodejs24 nodejs24-npm && dnf clean all
 
@@ -82,7 +82,7 @@ RUN npm ci --workspace @amzn/innovation-sandbox-agent-runtime --omit=dev --no-au
 # arm64 OS packages, unpacked (not executed) on the build host into a copy of the
 # arm64 base. microdnf lacks --forcearch, so swap in dnf. RPM scriptlets are skipped,
 # so the `node` alternatives link is made by hand.
-FROM --platform=$BUILDPLATFORM public.ecr.aws/amazonlinux/amazonlinux@sha256:8873a7cbc7c3d51d55a749c7c4c7894b7981f0514c269003c7952cf3ed550d27 AS runtime-rootfs
+FROM --platform=$BUILDPLATFORM public.ecr.aws/amazonlinux/amazonlinux@sha256:2e4204014461fc46abcd28b6d2bf6e90ede7b4bd43b83d4a43b5bf8a55abc2b2 AS runtime-rootfs
 
 RUN microdnf swap -y microdnf-dnf dnf && microdnf clean all
 
@@ -96,7 +96,7 @@ RUN releasever="$(rpm --root /rootfs -q --qf '%{VERSION}' system-release)" \
     && ln -sf node-24 /rootfs/usr/bin/node
 
 # From the arm64 base (not scratch) so the image is labeled arm64 on x86 builders.
-FROM --platform=linux/arm64 public.ecr.aws/amazonlinux/amazonlinux@sha256:8873a7cbc7c3d51d55a749c7c4c7894b7981f0514c269003c7952cf3ed550d27
+FROM --platform=linux/arm64 public.ecr.aws/amazonlinux/amazonlinux@sha256:2e4204014461fc46abcd28b6d2bf6e90ede7b4bd43b83d4a43b5bf8a55abc2b2
 
 COPY --from=runtime-rootfs /rootfs/ /
 

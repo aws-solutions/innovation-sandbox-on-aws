@@ -284,10 +284,11 @@ describe("PrincipalTypeahead", () => {
 
       await triggerManualResolve("nobody@example.com");
 
-      await waitFor(() => {
-        const formField = createWrapper().findFormField()!;
-        expect(formField.findError()?.getElement().textContent).toBeTruthy();
-      });
+      // Cloudscape test-utils queries mutate the DOM (scoping attributes), which
+      // re-triggers waitFor's MutationObserver; query by text instead.
+      expect(
+        await screen.findByText("Principal not found."),
+      ).toBeInTheDocument();
       expect(onSelect).not.toHaveBeenCalled();
     });
 
@@ -315,12 +316,9 @@ describe("PrincipalTypeahead", () => {
 
       await triggerManualResolve("alice@example.com");
 
-      await waitFor(() => {
-        const formField = createWrapper().findFormField()!;
-        expect(formField.findError()?.getElement().textContent).toContain(
-          "already assigned",
-        );
-      });
+      expect(
+        await screen.findByText("This principal is already assigned."),
+      ).toBeInTheDocument();
       expect(onSelect).not.toHaveBeenCalled();
     });
 
@@ -376,12 +374,9 @@ describe("PrincipalTypeahead", () => {
       );
       releaseResolve();
 
-      await waitFor(() => {
-        const formField = createWrapper().findFormField()!;
-        expect(formField.findError()?.getElement().textContent).toContain(
-          "already assigned",
-        );
-      });
+      expect(
+        await screen.findByText("This principal is already assigned."),
+      ).toBeInTheDocument();
       expect(onSelect).not.toHaveBeenCalled();
     });
 

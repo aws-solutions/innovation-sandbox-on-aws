@@ -63,12 +63,15 @@ describe("InnovationSandbox.denyLease()", () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...leaseToDeny,
-      ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
-      status: "ApprovalDenied",
-      approvedBy: "UnhappyManager@managers.com",
-    });
+    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
+      {
+        ...leaseToDeny,
+        ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
+        status: "ApprovalDenied",
+        approvedBy: "UnhappyManager@managers.com",
+      },
+      leaseToDeny,
+    );
   });
 
   test("Send LeaseDenied event to EventBus", async () => {

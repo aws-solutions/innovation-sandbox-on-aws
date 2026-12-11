@@ -11,13 +11,15 @@ import {
   Route,
   RouterProvider,
   Routes,
-} from "react-router-dom";
+} from "react-router";
 import { ToastContainer } from "react-toastify/unstyled";
 
+import { AppErrorFallback } from "@amzn/innovation-sandbox-frontend/components/AppErrorFallback";
 import { AppLayout } from "@amzn/innovation-sandbox-frontend/components/AppLayout";
 import { Authenticator } from "@amzn/innovation-sandbox-frontend/components/Authenticator";
 import { FullPageLoader } from "@amzn/innovation-sandbox-frontend/components/FullPageLoader";
 import { OAuthCallback } from "@amzn/innovation-sandbox-frontend/components/OAuthCallback";
+import { PageErrorBoundaryWithLocation } from "@amzn/innovation-sandbox-frontend/components/PageErrorBoundary";
 import { ProtectedRoute } from "@amzn/innovation-sandbox-frontend/components/ProtectedRoute";
 import { AccountDetails } from "@amzn/innovation-sandbox-frontend/domains/accounts/pages/AccountDetails";
 import { AddAccounts } from "@amzn/innovation-sandbox-frontend/domains/accounts/pages/AddAccounts";
@@ -248,6 +250,7 @@ export const App = () => {
       createBrowserRouter([
         {
           path: "*",
+          errorElement: <AppErrorFallback />,
           element: (
             <Routes>
               <Route path="/callback" element={<OAuthCallback />} />
@@ -255,25 +258,27 @@ export const App = () => {
                 path="*"
                 element={
                   <Authenticator>
-                    <ModalProvider>
-                      <AppLayout>
-                        <Suspense fallback={<FullPageLoader />}>
-                          <Routes>
-                            {routes.map(({ path, Element, allowedRoles }) => (
-                              <Route
-                                key={path}
-                                path={path}
-                                element={
-                                  <ProtectedRoute allowedRoles={allowedRoles}>
-                                    <Element />
-                                  </ProtectedRoute>
-                                }
-                              />
-                            ))}
-                          </Routes>
-                        </Suspense>
-                      </AppLayout>
-                    </ModalProvider>
+                    <AppLayout>
+                      <PageErrorBoundaryWithLocation>
+                        <ModalProvider>
+                          <Suspense fallback={<FullPageLoader />}>
+                            <Routes>
+                              {routes.map(({ path, Element, allowedRoles }) => (
+                                <Route
+                                  key={path}
+                                  path={path}
+                                  element={
+                                    <ProtectedRoute allowedRoles={allowedRoles}>
+                                      <Element />
+                                    </ProtectedRoute>
+                                  }
+                                />
+                              ))}
+                            </Routes>
+                          </Suspense>
+                        </ModalProvider>
+                      </PageErrorBoundaryWithLocation>
+                    </AppLayout>
                     <ToastContainer />
                   </Authenticator>
                 }

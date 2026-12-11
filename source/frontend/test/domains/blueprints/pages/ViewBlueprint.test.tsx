@@ -4,7 +4,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { ViewBlueprint } from "@amzn/innovation-sandbox-frontend/domains/blueprints/pages/ViewBlueprint";
@@ -16,8 +16,8 @@ import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTe
 const mockNavigate = vi.fn();
 const mockBlueprintId = mockBlueprint.blueprint.blueprintId;
 
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: () => mockNavigate,

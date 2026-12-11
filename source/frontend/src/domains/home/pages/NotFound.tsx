@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Box, Button, SpaceBetween } from "@cloudscape-design/components";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 export const NotFound = () => {
   const navigate = useNavigate();

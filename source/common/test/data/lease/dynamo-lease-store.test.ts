@@ -4,11 +4,13 @@
 import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
   BatchGetCommand,
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
   UpdateCommand,
+  type DeleteCommandInput,
   type UpdateCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
@@ -31,12 +33,15 @@ import { LeaseAssignmentWriteSnapshot } from "@amzn/innovation-sandbox-commons/d
 import {
   PersistedMonitoredLeaseSchema,
   PersistedPendingLeaseSchema,
+  type PersistedLease,
   type PersistedMonitoredLease,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
+import { removeNullFieldsForDynamoDB } from "@amzn/innovation-sandbox-commons/data/utils.js";
 import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
 import { LeaseKey } from "@amzn/innovation-sandbox-shared/types/lease.js";
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 const mockDynamoClient = mockClient(DynamoDBDocumentClient);
 
@@ -672,25 +677,32 @@ describe("DynamoLeaseStore", () => {
       mockDynamoClient.on(PutCommand).resolves({});
     });
 
-    test("updates without an expected snapshot and returns the replaced item", async () => {
-      mockDynamoClient.on(PutCommand).resolves({ Attributes: lease });
-
-      const result = await store.update({ ...lease, comments: "updated" });
-
-      expect(result.oldItem).toEqual(lease);
-      expect(result.newItem.comments).toBe("updated");
-      const calls = mockDynamoClient.commandCalls(PutCommand);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]!.args[0].input.ConditionExpression).toBe(
-        "attribute_exists(userEmail)",
+    test("requires a legacy lease without lastEditTime to still lack one", async () => {
+      const legacy = { ...lease, meta: { schemaVersion: 5 } };
+      await store.update({ ...legacy, comments: "updated" }, legacy);
+      const input = mockDynamoClient.commandCalls(PutCommand)[0]!.args[0].input;
+      expect(input.ConditionExpression).toContain(
+        "attribute_not_exists(meta.lastEditTime)",
       );
-      expect(calls[0]!.args[0].input.ExpressionAttributeValues).toBeUndefined();
+      expect(input.ExpressionAttributeValues).not.toHaveProperty(
+        ":expectedTime",
+      );
     });
 
-    test("reports a missing lease when updating without an expected snapshot", async () => {
-      mockDynamoClient.on(PutCommand).rejects(conditionalCheckFailed);
-
-      await expect(store.update(lease)).rejects.toThrow(UnknownItem);
+    test("omits empty expression values for a legacy lease with no lock or desired set", async () => {
+      const legacy = {
+        ...lease,
+        desiredAssignments: undefined,
+        resourceLock: undefined,
+        meta: { schemaVersion: 5 },
+      };
+      await store.update({ ...legacy, comments: "updated" }, legacy);
+      const input = mockDynamoClient.commandCalls(PutCommand)[0]!.args[0].input;
+      expect(input.ConditionExpression).toBe(
+        "attribute_exists(userEmail) AND attribute_not_exists(meta.lastEditTime) AND attribute_not_exists(#expected_desiredAssignments) AND attribute_not_exists(#expected_resourceLock)",
+      );
+      // DynamoDB rejects an empty ExpressionAttributeValues map.
+      expect(input).not.toHaveProperty("ExpressionAttributeValues");
     });
 
     test("guards the previous assignments and lock alongside the metadata timestamp", async () => {
@@ -774,7 +786,8 @@ describe("DynamoLeaseStore", () => {
       ).rejects.toThrow(ConcurrentDataModificationException);
     });
 
-    test("preserves the conflict when the failed-write image is unavailable", async () => {
+    // ALL_OLD returns the item whenever it exists, so no image means deleted.
+    test("reports a missing lease when the failed-write image is unavailable", async () => {
       mockDynamoClient.on(PutCommand).rejects(
         new ConditionalCheckFailedException({
           $metadata: {},
@@ -784,7 +797,7 @@ describe("DynamoLeaseStore", () => {
 
       await expect(
         store.update({ ...lease, comments: "updated" }, lease),
-      ).rejects.toThrow(ConcurrentDataModificationException);
+      ).rejects.toThrow(UnknownItem);
     });
 
     test.each([
@@ -923,7 +936,7 @@ describe("DynamoLeaseStore", () => {
   });
 
   describe("recordLifecycleDispatch()", () => {
-    test("sets only lifecycleDispatch and meta.lastEditTime on an existing lease", async () => {
+    test("sets only lifecycleDispatch and meta.lastEditTime while the lease is in the expected status", async () => {
       // Attribute-scoped, so it cannot erase a resource lock written meanwhile.
       mockDynamoClient.on(UpdateCommand).resolves({});
 
@@ -931,6 +944,7 @@ describe("DynamoLeaseStore", () => {
         leaseId: LEASE_ID,
         userEmail: USER_EMAIL,
         intent: "TERMINATE",
+        expectedStatus: "Expired",
       });
 
       const input =
@@ -939,14 +953,20 @@ describe("DynamoLeaseStore", () => {
       expect(input.UpdateExpression).toBe(
         "SET lifecycleDispatch = :lifecycleDispatch, meta.lastEditTime = :lastEditTime",
       );
-      expect(input.ConditionExpression).toBe("attribute_exists(userEmail)");
+      expect(input.ConditionExpression).toBe(
+        "attribute_exists(userEmail) AND #status = :expectedStatus",
+      );
+      expect(input.ExpressionAttributeNames).toEqual({ "#status": "status" });
       expect(input.ExpressionAttributeValues).toEqual({
         ":lifecycleDispatch": { intent: "TERMINATE", dispatchedAt: NOW },
         ":lastEditTime": NOW,
+        ":expectedStatus": "Expired",
       });
+      // The lock is not a condition: the assignment processor may have released it.
+      expect(input.ConditionExpression).not.toContain("resourceLock");
     });
 
-    test("maps ConditionalCheckFailedException to UnknownItem", async () => {
+    test("maps a failed existence check to UnknownItem", async () => {
       mockDynamoClient.on(UpdateCommand).rejects(conditionalCheckFailed);
 
       await expect(
@@ -954,8 +974,89 @@ describe("DynamoLeaseStore", () => {
           leaseId: LEASE_ID,
           userEmail: USER_EMAIL,
           intent: "FREEZE",
+          expectedStatus: "Frozen",
         }),
       ).rejects.toThrow(UnknownItem);
+    });
+
+    test("is a no-op when a later transition moved the lease to another status", async () => {
+      mockDynamoClient.on(UpdateCommand).rejects(
+        new ConditionalCheckFailedException({
+          message: "The conditional request failed",
+          $metadata: {},
+          Item: marshall({
+            userEmail: USER_EMAIL,
+            uuid: LEASE_ID,
+            status: "ManuallyTerminated",
+          }),
+        }),
+      );
+
+      await expect(
+        store.recordLifecycleDispatch({
+          leaseId: LEASE_ID,
+          userEmail: USER_EMAIL,
+          intent: "FREEZE",
+          expectedStatus: "Frozen",
+        }),
+      ).resolves.toBeUndefined();
+    });
+
+    test("a preempted FREEZE cannot overwrite the marker or status of the termination that superseded it", async () => {
+      const terminateMarker = {
+        intent: "TERMINATE",
+        dispatchedAt: "2024-06-01T11:59:00.000Z",
+      };
+      const row: Record<string, any> = {
+        userEmail: USER_EMAIL,
+        uuid: LEASE_ID,
+        status: "ManuallyTerminated",
+        lifecycleDispatch: terminateMarker,
+        meta: { lastEditTime: "2024-06-01T11:59:00.000Z" },
+      };
+      // Evaluates the status fence against the stored row as DynamoDB would.
+      mockDynamoClient
+        .on(UpdateCommand)
+        .callsFake(async (input: UpdateCommandInput) => {
+          if (
+            row.status !== input.ExpressionAttributeValues![":expectedStatus"]
+          ) {
+            throw new ConditionalCheckFailedException({
+              message: "The conditional request failed",
+              $metadata: {},
+              Item: marshall(row),
+            });
+          }
+          applySetExpression(row, input);
+          return {};
+        });
+
+      await store.recordLifecycleDispatch({
+        leaseId: LEASE_ID,
+        userEmail: USER_EMAIL,
+        intent: "FREEZE",
+        expectedStatus: "Frozen",
+      });
+
+      expect(row).toMatchObject({
+        status: "ManuallyTerminated",
+        lifecycleDispatch: terminateMarker,
+        meta: { lastEditTime: "2024-06-01T11:59:00.000Z" },
+      });
+    });
+
+    test("propagates non-conditional errors", async () => {
+      const error = new Error("InternalServerError");
+      mockDynamoClient.on(UpdateCommand).rejects(error);
+
+      await expect(
+        store.recordLifecycleDispatch({
+          leaseId: LEASE_ID,
+          userEmail: USER_EMAIL,
+          intent: "FREEZE",
+          expectedStatus: "Frozen",
+        }),
+      ).rejects.toBe(error);
     });
   });
 
@@ -1211,6 +1312,187 @@ describe("DynamoLeaseStore", () => {
       const calls = mockDynamoClient.commandCalls(GetCommand);
       expect(calls).toHaveLength(1);
       expect(calls[0]!.args[0].input.ConsistentRead).toBeUndefined();
+    });
+  });
+
+  describe("deleteUnchangedPendingLease()", () => {
+    const CREATED_AT = "2024-06-01T11:00:00.000Z";
+    const LATER = "2024-06-01T12:30:00.000Z";
+    // The lease as requestLease creates it: nulls the table never stores.
+    const created = {
+      ...generateSchemaData(PersistedPendingLeaseSchema, {
+        status: "PendingApproval",
+        userEmail: USER_EMAIL,
+        uuid: LEASE_ID,
+        comments: "original comment",
+        resourceLock: undefined,
+        desiredAssignments: [
+          {
+            principalId: OWNER_ID,
+            principalType: "USER",
+            permissionSetArn: PROFILE_A,
+          },
+        ],
+        meta: {
+          schemaVersion: 5,
+          createdTime: CREATED_AT,
+          lastEditTime: CREATED_AT,
+        },
+      }),
+      approvedBy: null,
+      awsAccountId: null,
+    } as PersistedLease;
+    const storedAsCreated = () =>
+      removeNullFieldsForDynamoDB(structuredClone(created)) as Record<
+        string,
+        any
+      >;
+
+    /**
+     * Evaluates the clauses buildExpectedFieldsCondition emits, plus the
+     * existence check, against a stored row the way DynamoDB would.
+     */
+    function conditionHolds(
+      row: Record<string, unknown>,
+      input: DeleteCommandInput,
+    ): boolean {
+      const names = input.ExpressionAttributeNames ?? {};
+      const values = input.ExpressionAttributeValues ?? {};
+      const stored = marshall(row, { removeUndefinedValues: true });
+      const absent = (name: string) => stored[names[name]!] === undefined;
+      const equals = (name: string, placeholder: string) =>
+        isDeepStrictEqual(
+          stored[names[name]!],
+          marshall(
+            { value: values[placeholder] },
+            { removeUndefinedValues: true },
+          ).value,
+        );
+      return input.ConditionExpression!.split(" AND ").every((clause) => {
+        if (clause === "attribute_exists(userEmail)") {
+          return row.userEmail !== undefined;
+        }
+        const nullable = clause.match(
+          /^\(attribute_not_exists\((#\w+)\) OR (#\w+) = (:\w+)\)$/,
+        );
+        if (nullable) {
+          return absent(nullable[1]!) || equals(nullable[2]!, nullable[3]!);
+        }
+        const missing = clause.match(/^attribute_not_exists\((#\w+)\)$/);
+        if (missing) {
+          return absent(missing[1]!);
+        }
+        const equal = clause.match(/^(#\w+) = (:\w+)$/);
+        if (equal) {
+          return equals(equal[1]!, equal[2]!);
+        }
+        throw new Error(`Unexpected condition clause: ${clause}`);
+      });
+    }
+
+    function stubTable(initial: Record<string, any> | undefined) {
+      const table = { row: initial };
+      mockDynamoClient
+        .on(DeleteCommand)
+        .callsFake(async (input: DeleteCommandInput) => {
+          if (!table.row || !conditionHolds(table.row, input)) {
+            throw conditionalCheckFailed;
+          }
+          table.row = undefined;
+          return {};
+        });
+      return table;
+    }
+
+    test("deletes the lease when only its metadata changed since creation, as after a rolled-back approval", async () => {
+      const table = stubTable({
+        ...storedAsCreated(),
+        meta: { ...created.meta, lastEditTime: LATER },
+      });
+
+      await expect(store.deleteUnchangedPendingLease(created)).resolves.toBe(
+        true,
+      );
+
+      expect(table.row).toBeUndefined();
+      const input =
+        mockDynamoClient.commandCalls(DeleteCommand)[0]!.args[0].input;
+      expect(input.Key).toEqual({ userEmail: USER_EMAIL, uuid: LEASE_ID });
+      expect(input.ExpressionAttributeValues).toMatchObject({
+        ":expected_status": "PendingApproval",
+      });
+      expect(input.ConditionExpression).toContain(
+        "attribute_not_exists(#expected_resourceLock)",
+      );
+      expect(input.ExpressionAttributeNames).not.toHaveProperty(
+        "#expected_meta",
+      );
+    });
+
+    test.each([
+      [
+        "approval advanced it to Active",
+        () => ({
+          ...storedAsCreated(),
+          status: "Active",
+          approvedBy: "AUTO_APPROVED",
+          awsAccountId: "123456789012",
+        }),
+      ],
+      [
+        "approval advanced it to Provisioning",
+        () => ({
+          ...storedAsCreated(),
+          status: "Provisioning",
+          approvedBy: "AUTO_APPROVED",
+          awsAccountId: "123456789012",
+        }),
+      ],
+      [
+        "another writer edited it",
+        () => ({ ...storedAsCreated(), comments: "edited" }),
+      ],
+      [
+        "another writer replaced its desired assignments",
+        () => ({ ...storedAsCreated(), desiredAssignments: [] }),
+      ],
+      [
+        "another operation holds its lock",
+        () => ({
+          ...storedAsCreated(),
+          resourceLock: {
+            ownerId: "other",
+            acquiredAt: NOW,
+            expiresAt: LATER,
+          },
+        }),
+      ],
+    ])("keeps the lease when %s", async (_case, row) => {
+      const stored = row();
+      const table = stubTable(stored);
+
+      await expect(store.deleteUnchangedPendingLease(created)).resolves.toBe(
+        false,
+      );
+
+      expect(table.row).toBe(stored);
+    });
+
+    test("reports nothing deleted when the lease no longer exists", async () => {
+      stubTable(undefined);
+
+      await expect(store.deleteUnchangedPendingLease(created)).resolves.toBe(
+        false,
+      );
+    });
+
+    test("propagates non-conditional errors", async () => {
+      const error = new Error("InternalServerError");
+      mockDynamoClient.on(DeleteCommand).rejects(error);
+
+      await expect(store.deleteUnchangedPendingLease(created)).rejects.toBe(
+        error,
+      );
     });
   });
 

@@ -186,7 +186,7 @@
         "typescript-client-codegen": {
           "service": "com.amazon.isb#IsbApi",
           "package": "@amzn/innovation-sandbox-api-client",
-          "packageVersion": "1.4.0"
+          "packageVersion": "1.4.1"
         }
       }
     },
@@ -195,7 +195,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#LeaseTemplatesApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -206,7 +206,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#ConfigurationsApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -217,7 +217,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#PrincipalsApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -228,7 +228,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#AccountsApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -239,7 +239,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#LeasesApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -250,7 +250,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#BlueprintsApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -261,7 +261,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#SandboxAgentApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }
@@ -272,7 +272,7 @@
         "typescript-ssdk-codegen": {
           "service": "com.amazon.isb#PermissionSetsApi",
           "package": "@amzn/innovation-sandbox-api-server",
-          "packageVersion": "1.4.0",
+          "packageVersion": "1.4.1",
           "requiredMemberMode": "strict",
           "disableDefaultValidation": true
         }

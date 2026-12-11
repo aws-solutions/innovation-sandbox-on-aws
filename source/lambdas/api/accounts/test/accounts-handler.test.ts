@@ -19,6 +19,10 @@ import {
 import { PersistedCleanupReport } from "@amzn/innovation-sandbox-commons/data/cleanup-report/cleanup-report.js";
 import { DynamoCleanupReportStore } from "@amzn/innovation-sandbox-commons/data/cleanup-report/dynamo-cleanup-report-store.js";
 import { InvalidPageIdentifierError } from "@amzn/innovation-sandbox-commons/data/encoding.js";
+import {
+  ConcurrentDataModificationException,
+  ResourceLockConflictError,
+} from "@amzn/innovation-sandbox-commons/data/errors.js";
 import { GlobalConfig } from "@amzn/innovation-sandbox-commons/data/global-config/global-config.js";
 import { DynamoLeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/dynamo-lease-store.js";
 import { PersistedMonitoredLeaseSchema } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
@@ -915,6 +919,78 @@ describe("Accounts Handler", () => {
     });
   });
 
+  // Handler-chain tests: the facade runs for real (no spy on InnovationSandbox.ejectAccount).
+  describe("POST /accounts/{awsAccountId}/eject handler chain", () => {
+    it.each([
+      [
+        "the lease changed before its termination committed",
+        new ConcurrentDataModificationException("lease changed"),
+        "A lease on this account changed while the account was being ejected. Refresh and retry.",
+      ],
+      [
+        "another operation holds the lease lock",
+        new ResourceLockConflictError("lock held"),
+        "Another operation is currently being processed for a lease on this account. Try again once it completes.",
+      ],
+    ])(
+      "returns 409 and leaves the account in place when %s",
+      async (_case, conflict, message) => {
+        const mockedAccount = generateSchemaData(
+          PersistedSandboxAccountSchema,
+          { status: "Active" },
+        );
+        const activeLease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+          awsAccountId: mockedAccount.awsAccountId,
+          status: "Active",
+        });
+        vi.spyOn(DynamoSandboxAccountStore.prototype, "get").mockResolvedValue({
+          result: mockedAccount,
+        });
+        vi.spyOn(
+          DynamoLeaseStore.prototype,
+          "findByStatusAndAccountID",
+        ).mockImplementation(async ({ status }) =>
+          status === "Active"
+            ? { result: [activeLease], nextPageIdentifier: null }
+            : { result: [], nextPageIdentifier: null },
+        );
+        vi.spyOn(
+          DynamoLeaseStore.prototype,
+          "applyLifecycleTransition",
+        ).mockRejectedValue(conflict);
+        const untagSpy = vi
+          .spyOn(OrganizationsTaggingService.prototype, "untagAccount")
+          .mockResolvedValue();
+        const moveSpy = vi
+          .spyOn(SandboxOuService.prototype, "performAccountMoveAction")
+          .mockResolvedValue();
+        const revokeSpy = vi
+          .spyOn(IdcService.prototype, "revokeGroupAccess")
+          .mockResolvedValue();
+        const deleteSpy = vi
+          .spyOn(DynamoSandboxAccountStore.prototype, "delete")
+          .mockResolvedValue(undefined);
+
+        const event = createAPIGatewayProxyEvent({
+          httpMethod: "POST",
+          path: `/accounts/${mockedAccount.awsAccountId}/eject`,
+          headers: { "Content-Type": "application/json" },
+          isbUser: isbAuthorizedUser.user,
+        });
+
+        expect(await handler(event, mockAuthorizedContext(testEnv))).toEqual({
+          statusCode: 409,
+          body: createFailureResponseBody({ message }),
+          headers: responseHeadersWithErrorType("ConflictError"),
+        });
+        expect(untagSpy).not.toHaveBeenCalled();
+        expect(moveSpy).not.toHaveBeenCalled();
+        expect(revokeSpy).not.toHaveBeenCalled();
+        expect(deleteSpy).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe("POST /accounts/{awsAccountId}/quarantine", () => {
     it.each(["Available", "Active", "Frozen"] as const)(
       "should return 200 and invoke quarantineAccount for %s account",
@@ -1088,9 +1164,12 @@ describe("Accounts Handler", () => {
       const sendIsbEventsSpy = vi
         .spyOn(IsbEventBridgeClient.prototype, "sendIsbEvents")
         .mockResolvedValue();
-      const leaseUpdateSpy = vi
-        .spyOn(DynamoLeaseStore.prototype, "update")
-        .mockImplementation(async (lease) => ({ newItem: lease }));
+      const leaseTransitionSpy = vi
+        .spyOn(DynamoLeaseStore.prototype, "applyLifecycleTransition")
+        .mockImplementation(async ({ lease }) => ({
+          lock: MOCK_ACQUIRED_LOCK,
+          lease,
+        }));
       // BlueprintDeploymentService is invoked when terminating leases that have
       // a blueprintId. Stub it so we don't try to talk to CloudFormation.
       vi.spyOn(
@@ -1105,9 +1184,6 @@ describe("Accounts Handler", () => {
         OrganizationsTaggingService.prototype,
         "untagAccount",
       ).mockResolvedValue();
-      vi.spyOn(DynamoLeaseStore.prototype, "acquireLock").mockResolvedValue(
-        MOCK_ACQUIRED_LOCK,
-      );
       vi.spyOn(DynamoLeaseStore.prototype, "releaseLock").mockResolvedValue(
         undefined,
       );
@@ -1128,7 +1204,7 @@ describe("Accounts Handler", () => {
         getUserFromEmailSpy,
         sendIsbEventSpy,
         sendIsbEventsSpy,
-        leaseUpdateSpy,
+        leaseTransitionSpy,
       };
     }
 
@@ -1147,7 +1223,7 @@ describe("Accounts Handler", () => {
         moveAccountSpy,
         sendIsbEventSpy,
         sendIsbEventsSpy,
-        leaseUpdateSpy,
+        leaseTransitionSpy,
       } = spyOnQuarantineDependencies();
 
       const event = createAPIGatewayProxyEvent({
@@ -1166,7 +1242,7 @@ describe("Accounts Handler", () => {
       });
       // Lease store queried for each monitored status, but no lease found
       expect(findLeasesByStatusSpy).toHaveBeenCalled();
-      expect(leaseUpdateSpy).not.toHaveBeenCalled();
+      expect(leaseTransitionSpy).not.toHaveBeenCalled();
       // Account moved from Available to Quarantine
       expect(moveAccountSpy).toHaveBeenCalledWith(
         expect.objectContaining({ awsAccountId: mockedAccount.awsAccountId }),
@@ -1213,7 +1289,7 @@ describe("Accounts Handler", () => {
         moveAccountSpy,
         sendIsbEventSpy,
         sendIsbEventsSpy,
-        leaseUpdateSpy,
+        leaseTransitionSpy,
       } = spyOnQuarantineDependencies();
 
       const event = createAPIGatewayProxyEvent({
@@ -1227,10 +1303,12 @@ describe("Accounts Handler", () => {
 
       expect(response.statusCode).toBe(200);
       // Lease persisted with terminated status
-      expect(leaseUpdateSpy).toHaveBeenCalledWith(
+      expect(leaseTransitionSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          uuid: activeLease.uuid,
-          status: "AccountQuarantined",
+          lease: expect.objectContaining({ uuid: activeLease.uuid }),
+          transition: expect.objectContaining({
+            expiredStatus: "AccountQuarantined",
+          }),
         }),
       );
       // Account moved from Active to Quarantine
@@ -1283,7 +1361,7 @@ describe("Accounts Handler", () => {
           ? { result: [frozenLease], nextPageIdentifier: null }
           : { result: [], nextPageIdentifier: null },
       );
-      const { moveAccountSpy, sendIsbEventSpy, leaseUpdateSpy } =
+      const { moveAccountSpy, sendIsbEventSpy, leaseTransitionSpy } =
         spyOnQuarantineDependencies();
 
       const event = createAPIGatewayProxyEvent({
@@ -1296,10 +1374,12 @@ describe("Accounts Handler", () => {
       const response = await handler(event, mockAuthorizedContext(testEnv));
 
       expect(response.statusCode).toBe(200);
-      expect(leaseUpdateSpy).toHaveBeenCalledWith(
+      expect(leaseTransitionSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          uuid: frozenLease.uuid,
-          status: "AccountQuarantined",
+          lease: expect.objectContaining({ uuid: frozenLease.uuid }),
+          transition: expect.objectContaining({
+            expiredStatus: "AccountQuarantined",
+          }),
         }),
       );
       // Account moved from Frozen to Quarantine (asserts the handler derives currentOu

@@ -17,7 +17,7 @@ import {
   TableProps,
 } from "@cloudscape-design/components";
 import { PropertyFilterProps } from "@cloudscape-design/components/property-filter";
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 /** Column definition with required `id` field (FilterableTable needs it for visibility preferences). */
 export type FilterableColumnDefinition<T> = TableProps.ColumnDefinition<T> & {
@@ -82,8 +82,14 @@ interface FilterableTableCommonProps<T> {
   defaultVisibleColumns?: string[];
   /** Page-size choices displayed in collection preferences */
   pageSizeOptions?: ReadonlyArray<FilterableTablePageSizeOption>;
+  /** Arrow-key navigation between cells (Cloudscape grid navigation) */
+  enableKeyboardNavigation?: boolean;
+  /** Accessible name of a row, read as "Select <label>" on its checkbox; defaults to the trackBy value */
+  getItemLabel?: (item: T) => string;
   /** Whether to show the counter in the header */
   showCounter?: boolean;
+  /** Table variant; "embedded" when the table sits inside another container */
+  variant?: TableProps["variant"];
 }
 
 export interface ClientFilterableTableProps<
@@ -97,6 +103,14 @@ export interface ClientFilterableTableProps<
   defaultPageSize?: number;
   /** Default property filter query applied on mount (user-adjustable) */
   defaultFilteringQuery?: PropertyFilterProps.Query;
+  /**
+   * Limit the selection to rows on the current page. Selected rows that a
+   * filter, page change, or refetch hides are deselected, so bulk actions only
+   * apply to rows the user can see checked.
+   */
+  pageScopedSelection?: boolean;
+  /** Column the rows are sorted by (ascending) until the user picks another */
+  initialSortingColumn?: TableProps.SortingColumn<T>;
 }
 
 export interface ServerFilterableTableProps<
@@ -124,6 +138,41 @@ type ClientModeProps<T> = ClientFilterableTableProps<T>;
 type ServerModeProps<T> = ServerFilterableTableProps<T>;
 
 export type FilterableTableProps<T> = ClientModeProps<T> | ServerModeProps<T>;
+
+/** Operators for free-text properties: equals, does not equal, contains, does not contain. */
+export const TEXT_FILTER_OPERATORS: PropertyFilterProps.FilteringProperty["operators"] =
+  ["=", "!=", ":", "!:"];
+
+/** A filtering property; omitted fields get the defaults below. */
+export type FilteringPropertyDefinition = Pick<
+  PropertyFilterProps.FilteringProperty,
+  "key" | "propertyLabel"
+> &
+  Partial<
+    Pick<
+      PropertyFilterProps.FilteringProperty,
+      "groupValuesLabel" | "operators"
+    >
+  >;
+
+/**
+ * Fills in client-side filtering property defaults: `groupValuesLabel` is
+ * "<label> values" and the operators are TEXT_FILTER_OPERATORS. Free-text
+ * search only matches properties whose operators include ":" (contains), so
+ * the default keeps them searchable.
+ */
+export function withFilteringDefaults(
+  definitions: readonly FilteringPropertyDefinition[],
+): PropertyFilterProps.FilteringProperty[] {
+  return definitions.map(
+    ({
+      key,
+      propertyLabel,
+      groupValuesLabel = `${propertyLabel} values`,
+      operators = TEXT_FILTER_OPERATORS,
+    }) => ({ key, propertyLabel, groupValuesLabel, operators }),
+  );
+}
 
 const DEFAULT_PAGE_SIZE_OPTIONS = [
   { value: 10, label: "10 rows" },
@@ -202,6 +251,15 @@ function ClientCollectionFilter<T>({
   );
 }
 
+function paginationAriaLabels(title: string) {
+  return {
+    paginationLabel: `${title} pagination`,
+    nextPageLabel: "Next page",
+    previousPageLabel: "Previous page",
+    pageLabel: (pageNumber: number) => `Page ${pageNumber}`,
+  };
+}
+
 function ServerCollectionPagination({
   title,
   pagination,
@@ -217,10 +275,7 @@ function ServerCollectionPagination({
       disabled={pagination.disabled}
       onChange={({ detail }) => pagination.onChange(detail.currentPageIndex)}
       ariaLabels={{
-        paginationLabel: `${title} pagination`,
-        nextPageLabel: "Next page",
-        previousPageLabel: "Previous page",
-        pageLabel: (pageNumber) => `Page ${pageNumber}`,
+        ...paginationAriaLabels(title),
         ...pagination.ariaLabels,
       }}
     />
@@ -285,7 +340,12 @@ function createClientCollectionView<T>({
           collection={collection}
         />
       ),
-      pagination: <Pagination {...collection.paginationProps} />,
+      pagination: (
+        <Pagination
+          {...collection.paginationProps}
+          ariaLabels={paginationAriaLabels(props.title)}
+        />
+      ),
       sortingColumn: collection.collectionProps.sortingColumn,
       sortingDescending: collection.collectionProps.sortingDescending,
       onSortingChange: collection.collectionProps.onSortingChange,
@@ -345,7 +405,13 @@ export function FilterableTable<T>(props: FilterableTableProps<T>) {
             ),
           },
           pagination: { pageSize: clientPageSize },
-          sorting: {},
+          sorting: clientProps.initialSortingColumn
+            ? {
+                defaultState: {
+                  sortingColumn: clientProps.initialSortingColumn,
+                },
+              }
+            : {},
           selection: {},
         }
       : {},
@@ -387,7 +453,33 @@ export function FilterableTable<T>(props: FilterableTableProps<T>) {
     isError = false,
     pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
     showCounter = true,
+    variant = "container",
+    getItemLabel,
+    enableKeyboardNavigation,
   } = props;
+  const pageScopedSelection = clientProps?.pageScopedSelection === true;
+  const pageItems = collection.items;
+  const visibleSelection = useMemo(() => {
+    if (!pageScopedSelection || !selectedItems) {
+      return selectedItems;
+    }
+    const pageKeys = new Set(pageItems.map((item) => item[trackBy]));
+    return selectedItems.filter((item) => pageKeys.has(item[trackBy]));
+  }, [pageScopedSelection, selectedItems, pageItems, trackBy]);
+
+  // Tell the owner when hidden rows drop out, so its bulk-action state matches
+  // the checkboxes.
+  useEffect(() => {
+    if (
+      pageScopedSelection &&
+      onSelectionChange &&
+      selectedItems &&
+      visibleSelection &&
+      visibleSelection.length !== selectedItems.length
+    ) {
+      onSelectionChange([...visibleSelection]);
+    }
+  }, [pageScopedSelection, onSelectionChange, selectedItems, visibleSelection]);
   const collectionView =
     props.collectionMode === "server"
       ? createServerCollectionView(props, showCounter)
@@ -409,14 +501,25 @@ export function FilterableTable<T>(props: FilterableTableProps<T>) {
   return (
     <Table
       {...collectionTableProps}
-      variant="container"
+      variant={variant}
       stripedRows
       resizableColumns
+      enableKeyboardNavigation={enableKeyboardNavigation}
       trackBy={trackBy}
       loading={loading}
       loadingText={loadingText}
       selectionType={selectionType}
-      selectedItems={selectedItems}
+      ariaLabels={
+        selectionType
+          ? {
+              selectionGroupLabel: `${title} selection`,
+              allItemsSelectionLabel: () => "Select all rows on this page",
+              itemSelectionLabel: (_, item) =>
+                `Select ${getItemLabel ? getItemLabel(item) : String(item[trackBy])}`,
+            }
+          : undefined
+      }
+      selectedItems={visibleSelection}
       onSelectionChange={
         onSelectionChange
           ? ({ detail }) => onSelectionChange([...detail.selectedItems])

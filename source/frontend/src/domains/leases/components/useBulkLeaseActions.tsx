@@ -4,7 +4,7 @@
 import { ButtonDropdown, SpaceBetween } from "@cloudscape-design/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { ReactNode, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { BatchActionReview } from "@amzn/innovation-sandbox-frontend/components/MultiSelectTableActionReview";
 import {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
 
@@ -11,18 +11,23 @@ const {
   mockEditTemplateAccessAndSharing,
   mockListPermissionSets,
   mockUseUser,
+  mockAuthenticator,
+  mockModalProvider,
 } = vi.hoisted(() => ({
   mockEditLeaseAccessSettings: vi.fn(),
   mockEditTemplateAccessAndSharing: vi.fn(),
   mockListPermissionSets: vi.fn(),
   mockUseUser: vi.fn(),
+  mockAuthenticator: vi.fn(),
+  mockModalProvider: vi.fn(),
 }));
 
 // Mock the Authenticator component to avoid auth complexity in tests
 vi.mock("@amzn/innovation-sandbox-frontend/components/Authenticator", () => ({
-  Authenticator: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="authenticator">{children}</div>
-  ),
+  Authenticator: ({ children }: { children: React.ReactNode }) => {
+    mockAuthenticator();
+    return <div data-testid="authenticator">{children}</div>;
+  },
 }));
 
 // Mock the AppLayout component
@@ -31,6 +36,24 @@ vi.mock("@amzn/innovation-sandbox-frontend/components/AppLayout", () => ({
     <div data-testid="app-layout">{children}</div>
   ),
 }));
+
+vi.mock(
+  "@amzn/innovation-sandbox-frontend/hooks/useModal",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@amzn/innovation-sandbox-frontend/hooks/useModal")
+      >();
+    const ActualModalProvider = actual.ModalProvider;
+    return {
+      ...actual,
+      ModalProvider: ({ children }: { children: React.ReactNode }) => {
+        mockModalProvider();
+        return <ActualModalProvider>{children}</ActualModalProvider>;
+      },
+    };
+  },
+);
 
 vi.mock(
   "@amzn/innovation-sandbox-frontend/domains/permissionSets/pages/ListPermissionSets",
@@ -207,5 +230,70 @@ describe("App", () => {
 
     expect(screen.getByText("Access denied")).toBeInTheDocument();
     expect(mockEditLeaseAccessSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("App error handling", () => {
+  const RAW_MESSAGE = "secret internal detail: undefined is not a function";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseUser.mockReturnValue(userState("Admin"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    mockAuthenticator.mockReset();
+    mockModalProvider.mockReset();
+    mockListPermissionSets.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the layout when a page fails to render", () => {
+    mockListPermissionSets.mockImplementation(() => {
+      throw new Error(RAW_MESSAGE);
+    });
+    window.history.pushState({}, "Permission Sets", "/permission-sets");
+
+    render(<App />);
+
+    expect(
+      screen.getByText("This page couldn't be displayed"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("app-layout")).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(RAW_MESSAGE))).not.toBeInTheDocument();
+  });
+
+  it("shows the root fallback when a failure occurs outside AppLayout", () => {
+    mockAuthenticator.mockImplementation(() => {
+      throw new Error(RAW_MESSAGE);
+    });
+    window.history.pushState({}, "Home", "/");
+
+    render(<App />);
+
+    expect(
+      screen.getByText("Innovation Sandbox couldn't be loaded"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Reload page" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("app-layout")).not.toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(RAW_MESSAGE))).not.toBeInTheDocument();
+  });
+
+  it("keeps the layout when the page modal provider fails", () => {
+    mockModalProvider.mockImplementation(() => {
+      throw new Error(RAW_MESSAGE);
+    });
+    window.history.pushState({}, "Home", "/");
+
+    render(<App />);
+
+    expect(
+      screen.getByText("This page couldn't be displayed"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("app-layout")).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(RAW_MESSAGE))).not.toBeInTheDocument();
   });
 });

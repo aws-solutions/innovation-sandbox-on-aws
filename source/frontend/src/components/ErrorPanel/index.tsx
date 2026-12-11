@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Alert, Box, Button } from "@cloudscape-design/components";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 interface ErrorPanelProps {
   header?: string;

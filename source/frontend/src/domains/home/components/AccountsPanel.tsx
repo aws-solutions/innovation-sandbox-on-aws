@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Button, Header, SpaceBetween } from "@cloudscape-design/components";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { AccountsSummary } from "@amzn/innovation-sandbox-frontend/components/AccountsSummary";
 import { useGetAccounts } from "@amzn/innovation-sandbox-frontend/domains/accounts/hooks";

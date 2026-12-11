@@ -1,12 +1,11 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { DeleteConfirmationDialog } from "@aws-northstar/ui";
-import Table from "@aws-northstar/ui/components/Table";
 import {
   Box,
   Button,
   ButtonDropdown,
+  Modal,
   SpaceBetween,
   StatusIndicator,
   TextContent,
@@ -20,6 +19,11 @@ import {
   FEATURE_STATUS_MIN_WIDTH,
   FeatureStatusIndicator,
 } from "@amzn/innovation-sandbox-frontend/components/FeatureStatusIndicator";
+import {
+  FilterableColumnDefinition,
+  FilterableTable,
+  withFilteringDefaults,
+} from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
 import { TextLink } from "@amzn/innovation-sandbox-frontend/components/TextLink";
 import { showSuccessToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
 import { VisibilityIndicator } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/components/VisibilityIndicator";
@@ -71,13 +75,23 @@ const CostReportCell = ({ item }: { item: LeaseTemplateView }) => {
   );
 };
 
+const FILTERING_PROPERTIES = withFilteringDefaults([
+  { key: "name", propertyLabel: "Name" },
+  { key: "uuid", propertyLabel: "Template ID" },
+  { key: "description", propertyLabel: "Description", operators: [":", "!:"] },
+  { key: "createdBy", propertyLabel: "Created by" },
+  { key: "blueprintName", propertyLabel: "Blueprint" },
+  { key: "costReportGroup", propertyLabel: "Cost Report Group" },
+  { key: "visibility", propertyLabel: "Visibility" },
+]);
+
 const buildColumnDefinitions = ({
   leaseSharingEnabled,
   sandboxSpacesEnabled,
 }: {
   leaseSharingEnabled: boolean;
   sandboxSpacesEnabled: boolean;
-}) => [
+}): FilterableColumnDefinition<LeaseTemplateView>[] => [
   {
     id: "name",
     header: "Name",
@@ -161,6 +175,15 @@ const buildColumnDefinitions = ({
   },
 ];
 
+const deleteConfirmationText = (count: number) => {
+  if (count === 0) {
+    return "The selected lease templates are no longer listed. Close this dialog and select them again.";
+  }
+  return count === 1
+    ? "Are you sure you want to remove 1 lease template?"
+    : `Are you sure you want to remove ${count} lease templates?`;
+};
+
 export const LeaseTemplatesTable = () => {
   // get lease templates using react query hook
   const {
@@ -204,7 +227,15 @@ export const LeaseTemplatesTable = () => {
   // delete lease templates using above hook when confirming in modal dialog
   const handleDelete = async () => {
     const selectedIds = selectedItems.map((x) => x.uuid);
-    await deleteLeaseTemplates(selectedIds);
+    // A refresh can clear the selection while the modal is open.
+    if (selectedIds.length === 0) {
+      return;
+    }
+    try {
+      await deleteLeaseTemplates(selectedIds);
+    } catch {
+      return;
+    }
     setSelectedItems([]);
     setDeleteModalVisible(false);
     showSuccessToast("Lease template(s) deleted.");
@@ -222,61 +253,76 @@ export const LeaseTemplatesTable = () => {
 
   return (
     <>
-      <Table
-        header="Lease Templates"
-        stripedRows
-        resizableColumns
+      <FilterableTable<LeaseTemplateView>
+        title="Lease Templates"
         trackBy="uuid"
-        loading={isFetching}
-        items={leaseTemplates || []}
-        totalItemsCount={(leaseTemplates || []).length}
-        selectedItems={selectedItems}
-        onSelectionChange={({ detail }) =>
-          setSelectedItems(detail.selectedItems)
-        }
         columnDefinitions={columnDefinitions}
-        actions={
-          <SpaceBetween direction="horizontal" size="s">
-            <Button
-              data-testid="refresh-button"
-              iconName="refresh"
-              onClick={() => refetch()}
-              disabled={isFetching}
-            />
-            <ButtonDropdown
-              disabled={selectedItems.length === 0}
-              items={[{ text: "Delete", id: "delete" }]}
-              onItemClick={({ detail }) => {
-                if (detail.id === "delete") {
-                  setDeleteModalVisible(true);
-                }
-              }}
-            >
-              Actions
-            </ButtonDropdown>
-          </SpaceBetween>
+        initialSortingColumn={{ sortingField: "name" }}
+        getItemLabel={(template) => template.name}
+        filteringProperties={FILTERING_PROPERTIES}
+        items={leaseTemplates ?? []}
+        loading={isFetching}
+        loadingText="Loading lease templates..."
+        selectionType="multi"
+        pageScopedSelection
+        selectedItems={selectedItems}
+        onSelectionChange={setSelectedItems}
+        onRefresh={() => refetch()}
+        refreshAriaLabel="Refresh lease templates"
+        headerActions={
+          <ButtonDropdown
+            disabled={selectedItems.length === 0}
+            items={[{ text: "Delete", id: "delete" }]}
+            onItemClick={({ detail }) => {
+              if (detail.id === "delete") {
+                setDeleteModalVisible(true);
+              }
+            }}
+          >
+            Actions
+          </ButtonDropdown>
         }
       />
 
-      <DeleteConfirmationDialog
-        variant="confirmation"
+      <Modal
         visible={isDeleteModalVisible}
-        title="Remove lease templates"
-        onCancelClicked={() => setDeleteModalVisible(false)}
-        onDeleteClicked={handleDelete}
-        loading={isDeleting}
+        header="Remove lease templates"
+        closeAriaLabel="Close"
+        onDismiss={() => setDeleteModalVisible(false)}
+        footer={
+          <Box float="right">
+            <SpaceBetween direction="horizontal" size="xs">
+              <Button
+                variant="link"
+                onClick={() => setDeleteModalVisible(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={handleDelete}
+                disabled={selectedItems.length === 0}
+                loading={isDeleting}
+              >
+                Delete
+              </Button>
+            </SpaceBetween>
+          </Box>
+        }
       >
-        <TextContent>
-          Are you sure you want to remove these lease template(s)?
-        </TextContent>
+        <SpaceBetween size="m">
+          <TextContent>
+            {deleteConfirmationText(selectedItems.length)}
+          </TextContent>
 
-        {showDeleteError && (
-          <ErrorPanel
-            description="An error occurred. Please try again."
-            error={deleteError as Error}
-          />
-        )}
-      </DeleteConfirmationDialog>
+          {showDeleteError && (
+            <ErrorPanel
+              description="An error occurred. Please try again."
+              error={deleteError as Error}
+            />
+          )}
+        </SpaceBetween>
+      </Modal>
     </>
   );
 };

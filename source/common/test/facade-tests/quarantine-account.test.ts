@@ -3,7 +3,6 @@
 
 import { PaginatedQueryResult } from "@amzn/innovation-sandbox-commons/data/common-types.js";
 import {
-  PersistedLease,
   PersistedMonitoredLease,
   PersistedMonitoredLeaseSchema,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
@@ -177,13 +176,19 @@ describe("InnovationSandbox.quarantineAccount()", () => {
       "Quarantine",
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...activeLease,
-      ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
-      status: "AccountQuarantined",
-      endDate: currentDateTime.toISO(),
-      lifecycleDispatch: null,
-    } satisfies Partial<PersistedLease>);
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lease: activeLease,
+        transition: {
+          type: "TERMINATE",
+          expiredStatus: "AccountQuarantined",
+          endDate: currentDateTime.toISO(),
+          ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
+        },
+      }),
+    );
 
     expect(mockContext.eventBridgeClient.sendIsbEvent).toHaveBeenCalledWith(
       mockContext.tracer,

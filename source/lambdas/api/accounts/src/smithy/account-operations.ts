@@ -7,6 +7,10 @@ import { z } from "zod";
 
 import { CleanupReportKey } from "@amzn/innovation-sandbox-commons/data/cleanup-report/cleanup-report.js";
 import {
+  ConcurrentDataModificationException,
+  ResourceLockConflictError,
+} from "@amzn/innovation-sandbox-commons/data/errors.js";
+import {
   AccountInCleanUpError,
   AccountNotInQuarantineError,
   InnovationSandbox,
@@ -314,6 +318,32 @@ function ejectAccount(logger: Logger) {
         throw createHttpJSendError({
           statusCode: 409,
           data: { errors: [{ message: error.message }] },
+        });
+      }
+      if (error instanceof ConcurrentDataModificationException) {
+        throw createHttpJSendError({
+          statusCode: 409,
+          data: {
+            errors: [
+              {
+                message:
+                  "A lease on this account changed while the account was being ejected. Refresh and retry.",
+              },
+            ],
+          },
+        });
+      }
+      if (error instanceof ResourceLockConflictError) {
+        throw createHttpJSendError({
+          statusCode: 409,
+          data: {
+            errors: [
+              {
+                message:
+                  "Another operation is currently being processed for a lease on this account. Try again once it completes.",
+              },
+            ],
+          },
         });
       }
       throw error;

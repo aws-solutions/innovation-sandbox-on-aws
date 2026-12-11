@@ -7,9 +7,10 @@ import createWrapper, {
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
+import { showSuccessToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
 import {
   LeaseView,
   MonitoredLeaseView,
@@ -45,6 +46,14 @@ const mockCurrentUserRoles = vi.hoisted(() => ({
 }));
 
 // Mock the useBreadcrumb hook
+// Toasts render into a ToastContainer these tests don't mount; mock them so a
+// batch's success can be asserted directly. The review modal shows "Success"
+// only briefly before it closes, so asserting on that text races the close.
+vi.mock("@amzn/innovation-sandbox-frontend/components/Toast", () => ({
+  showErrorToast: vi.fn(),
+  showSuccessToast: vi.fn(),
+}));
+
 vi.mock("@amzn/innovation-sandbox-frontend/hooks/useBreadcrumb", () => ({
   useBreadcrumb: () => vi.fn(),
 }));
@@ -78,8 +87,8 @@ vi.mock(
 
 // Mock the navigate function
 const mockNavigate = vi.fn();
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: () => mockNavigate,
@@ -619,12 +628,15 @@ describe("ListLeases", () => {
   // ─── Terminate/Freeze/Unfreeze Success & Error ─────────────────────────────
 
   test("successfully terminates lease and shows success status", async () => {
+    let requests = 0;
+    vi.mocked(showSuccessToast).mockClear();
     mockLeaseApi.returns([mockActiveLease]);
     server.use(
       mockLeaseApi.getHandler(),
       http.post(
         `${getConfig().ApiUrl}/leases/${mockActiveLease.leaseId}/terminate`,
         () => {
+          requests += 1;
           return HttpResponse.json({
             status: "success",
             data: { message: "Lease terminated" },
@@ -653,9 +665,12 @@ describe("ListLeases", () => {
     const submitButton = within(modal).getByRole("button", { name: /Submit/i });
     await user.click(submitButton);
 
-    await waitFor(() => {
-      expect(within(modal).getByText("Success")).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(showSuccessToast).toHaveBeenCalledWith(
+        "Lease(s) terminated successfully.",
+      ),
+    );
+    expect(requests).toBe(1);
   });
 
   test("shows error status when terminate fails", async () => {
@@ -699,12 +714,15 @@ describe("ListLeases", () => {
   });
 
   test("successfully freezes lease and shows success status", async () => {
+    let requests = 0;
+    vi.mocked(showSuccessToast).mockClear();
     mockLeaseApi.returns([mockActiveLease]);
     server.use(
       mockLeaseApi.getHandler(),
       http.post(
         `${getConfig().ApiUrl}/leases/${mockActiveLease.leaseId}/freeze`,
         () => {
+          requests += 1;
           return HttpResponse.json({
             status: "success",
             data: { message: "Lease frozen" },
@@ -733,18 +751,24 @@ describe("ListLeases", () => {
     const submitButton = within(modal).getByRole("button", { name: /Submit/i });
     await user.click(submitButton);
 
-    await waitFor(() => {
-      expect(within(modal).getByText("Success")).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(showSuccessToast).toHaveBeenCalledWith(
+        "Lease(s) frozen successfully.",
+      ),
+    );
+    expect(requests).toBe(1);
   });
 
   test("successfully unfreezes lease and shows success status", async () => {
+    let requests = 0;
+    vi.mocked(showSuccessToast).mockClear();
     mockLeaseApi.returns([mockFrozenLease]);
     server.use(
       mockLeaseApi.getHandler(),
       http.post(
         `${getConfig().ApiUrl}/leases/${mockFrozenLease.leaseId}/unfreeze`,
         () => {
+          requests += 1;
           return HttpResponse.json({
             status: "success",
             data: { message: "Lease unfrozen" },
@@ -773,9 +797,12 @@ describe("ListLeases", () => {
     const submitButton = within(modal).getByRole("button", { name: /Submit/i });
     await user.click(submitButton);
 
-    await waitFor(() => {
-      expect(within(modal).getByText("Success")).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(showSuccessToast).toHaveBeenCalledWith(
+        "Lease(s) unfrozen successfully.",
+      ),
+    );
+    expect(requests).toBe(1);
   });
 
   // ─── Tab Navigation ────────────────────────────────────────────────────────

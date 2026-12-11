@@ -3,6 +3,7 @@
 
 import { PersistedBlueprintWithStackSets } from "@amzn/innovation-sandbox-commons/data/blueprint/blueprint.js";
 import { PaginatedQueryResult } from "@amzn/innovation-sandbox-commons/data/common-types.js";
+import { ResourceLockConflictError } from "@amzn/innovation-sandbox-commons/data/errors.js";
 import {
   PersistedMonitoredLease,
   PersistedPendingLeaseSchema,
@@ -230,10 +231,37 @@ describe("InnovationSandbox.approveLease()", () => {
       "Available",
       "Active",
     );
+    // Guarded by the pending lease the approval was decided against.
     expect(mockContext.leaseStore.update).toHaveBeenNthCalledWith(
       1,
       expectedSavedLease,
+      leaseToApprove,
     );
+  });
+
+  test("rejects while a reset still holds its lock, changing nothing", async () => {
+    const leaseToApprove = generateSchemaData(PersistedPendingLeaseSchema, {
+      status: "PendingApproval",
+      userEmail: mockUser.email,
+      blueprintId: null,
+      blueprintName: null,
+      resourceLock: {
+        ownerId: "reset-abc",
+        acquiredAt: currentDateTime.toISO()!,
+        expiresAt: currentDateTime.plus({ minutes: 2 }).toISO()!,
+      },
+    });
+
+    await expect(
+      InnovationSandbox.approveLease(
+        { lease: leaseToApprove, approver: "HappyManager@managers.com" },
+        mockContext,
+      ),
+    ).rejects.toThrow(ResourceLockConflictError);
+
+    expect(mockContext.sandboxAccountStore.findByStatus).not.toHaveBeenCalled();
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    expect(mockContext.orgsService.moveAccount).not.toHaveBeenCalled();
   });
 
   test("rejects when the lease owner is not an ISB member", async () => {
@@ -361,6 +389,7 @@ describe("InnovationSandbox.approveLease()", () => {
 
       const leaseToApprove = generateSchemaData(PersistedPendingLeaseSchema, {
         status: "PendingApproval",
+        leaseDurationInHours: 100,
         userEmail: mockUser.email,
         blueprintId: null,
         blueprintName: null,
@@ -384,6 +413,7 @@ describe("InnovationSandbox.approveLease()", () => {
 
       const leaseToApprove = generateSchemaData(PersistedPendingLeaseSchema, {
         status: "PendingApproval",
+        leaseDurationInHours: 100,
         userEmail: mockUser.email,
         blueprintId: null,
         blueprintName: null,
@@ -407,6 +437,7 @@ describe("InnovationSandbox.approveLease()", () => {
 
       const leaseToApprove = generateSchemaData(PersistedPendingLeaseSchema, {
         status: "PendingApproval",
+        leaseDurationInHours: 100,
         userEmail: mockUser.email,
         blueprintId: null,
         blueprintName: null,

@@ -5,7 +5,7 @@ import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
@@ -40,8 +40,8 @@ import {
 } from "@amzn/innovation-sandbox-frontend-test/domains/leases/factories/costHistoryFactory";
 
 // Mock hooks
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: vi.fn(),

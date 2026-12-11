@@ -5,7 +5,7 @@ import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DateTime } from "luxon";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BreachHistory } from "@amzn/innovation-sandbox-frontend/domains/leases/components/BreachHistory";
