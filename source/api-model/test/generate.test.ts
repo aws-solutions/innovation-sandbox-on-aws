@@ -904,7 +904,15 @@ describe("Gradle repository routing", () => {
 });
 
 describe("public build runtime contract", () => {
-  const buildspec = readFileSync(join(repoRoot, "buildspec.yml"), "utf8");
+  // buildspec.yml and deployment/build-open-source-dist.sh are internal build
+  // inputs that the published repository does not include. Tests that read
+  // them skip where they are absent instead of failing the file at collection.
+  const unpublished = "internal build input absent from the published source";
+  const readIfPresent = (path: string) => {
+    const file = join(repoRoot, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  };
+  const buildspec = readIfPresent("buildspec.yml");
   const preCommit = readFileSync(
     join(repoRoot, ".pre-commit-config.yaml"),
     "utf8",
@@ -920,12 +928,12 @@ describe("public build runtime contract", () => {
   const serverPackage = JSON.parse(
     readFileSync(join(repoRoot, "source/api-server/package.json"), "utf8"),
   );
-  const openSourceBuild = readFileSync(
-    join(repoRoot, "deployment/build-open-source-dist.sh"),
-    "utf8",
-  );
+  const openSourceBuild = readIfPresent("deployment/build-open-source-dist.sh");
 
-  it("keeps Node 24 and Java 21 aligned across public build declarations", () => {
+  it("keeps Node 24 and Java 21 aligned across public build declarations", ({
+    skip,
+  }) => {
+    skip(buildspec === undefined, unpublished);
     expect(readFileSync(join(repoRoot, ".nvmrc"), "utf8").trim()).toBe("24");
     expect(rootPackage.engines.node).toBe(">=24.0.0 <25.0.0");
     expect(buildspec).toMatch(
@@ -959,7 +967,8 @@ describe("public build runtime contract", () => {
     );
   });
 
-  it("keeps Brazil-only build inputs out of the public archive", () => {
+  it("keeps Brazil-only build inputs out of the public archive", ({ skip }) => {
+    skip(openSourceBuild === undefined, unpublished);
     for (const excluded of [
       "brazil.ion",
       "build-tools",
@@ -970,14 +979,20 @@ describe("public build runtime contract", () => {
     }
   });
 
-  it("runs the internal C2J drift gate without exposing npm targets", () => {
+  it("runs the internal C2J drift gate without exposing npm targets", ({
+    skip,
+  }) => {
+    skip(openSourceBuild === undefined, unpublished);
     expect(rootPackage.scripts["generate:c2j"]).toBeUndefined();
     expect(rootPackage.scripts["verify:c2j-drift"]).toBeUndefined();
     expect(preCommit).toContain("entry: scripts/m2m/verify-c2j-drift.sh");
     expect(openSourceBuild).not.toContain('delete pkg.scripts["generate:c2j"]');
   });
 
-  it("keeps generated bootstrap manifests in the public source archive", () => {
+  it("keeps generated bootstrap manifests in the public source archive", ({
+    skip,
+  }) => {
+    skip(openSourceBuild === undefined, unpublished);
     expect(openSourceBuild).toContain(
       "generated package manifests are deliberately included",
     );
