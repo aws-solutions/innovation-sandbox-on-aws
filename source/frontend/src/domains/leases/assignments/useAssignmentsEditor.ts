@@ -55,7 +55,7 @@ export const useAssignmentsEditor = ({
       }
     | undefined
   >(undefined);
-  const expectedServerFingerprintRef = useRef<string>();
+  const expectedServerFingerprintRef = useRef<string | undefined>(undefined);
 
   const serverFingerprint = useMemo(
     () => (response ? desiredAssignmentsFingerprint(response) : undefined),

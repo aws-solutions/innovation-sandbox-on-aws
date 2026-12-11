@@ -5,7 +5,7 @@ import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
@@ -175,7 +175,13 @@ describe("ListPermissionSets", () => {
     );
 
     expect(await screen.findByText("AnalystAccess")).toBeVisible();
-    expect(observedQueries).toEqual([null, "analyst"]);
+    // The filter is debounced, so a slow run can also send a prefix of the
+    // typed text; only the unfiltered first request and the final query are fixed.
+    expect(observedQueries[0]).toBeNull();
+    expect(observedQueries.at(-1)).toBe("analyst");
+    for (const query of observedQueries.slice(1)) {
+      expect("analyst".startsWith(query ?? "")).toBe(true);
+    }
   });
 
   it("bounds delayed search requests to the Smithy query limit", async () => {

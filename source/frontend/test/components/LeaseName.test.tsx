@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { render, screen } from "@testing-library/react";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter } from "react-router";
 import { describe, expect, test } from "vitest";
 
 import { LeaseName } from "@amzn/innovation-sandbox-frontend/components/LeaseName";

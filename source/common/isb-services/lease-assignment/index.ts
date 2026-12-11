@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 export {
   acquireAssignmentProcessingLock,
+  assignmentProcessingLockFromTransition,
   deriveAssignmentProjection,
   enrichDesiredAssignments,
+  enrichDesiredAssignmentsWithOwner,
   getLeasesForUserDirect,
   getLeasesForUserViaGroups,
   normalizeAssignmentsWithOwner,
+  planAssignmentProcessingLock,
   processAssignment,
   publishAssignmentProcessingRequest,
   releaseAssignmentProcessingLock,
@@ -23,6 +26,7 @@ export {
 export type {
   AssignmentAction,
   AssignmentProcessingLock,
+  AssignmentProcessingLockPlan,
   AssignmentProjection,
   AssignmentSyncStatus,
   DeriveAssignmentProjectionProps,

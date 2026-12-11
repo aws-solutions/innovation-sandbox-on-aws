@@ -10,7 +10,7 @@ import {
   KeyValuePairs,
   SpaceBetween,
 } from "@cloudscape-design/components";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { AccountId } from "@amzn/innovation-sandbox-frontend/components/AccountId";
 import { BudgetProgressBar } from "@amzn/innovation-sandbox-frontend/components/BudgetProgressBar";

@@ -8,7 +8,7 @@ import { Settings } from "luxon";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ComponentProps } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import {
   afterAll,
   afterEach,

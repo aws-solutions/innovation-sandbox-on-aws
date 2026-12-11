@@ -180,7 +180,9 @@ export const SandboxSpacesModelsTable = ({
   onRemove,
   onRemoveDisabledDefault,
 }: SandboxSpacesModelsTableProps) => {
-  const setCurrentPageRef = useRef<(pageNumber: number) => void>();
+  const setCurrentPageRef = useRef<((pageNumber: number) => void) | undefined>(
+    undefined,
+  );
   const tableItems = useMemo<SandboxSpacesModelItem[]>(() => {
     const actions = {
       onSetDefault: (modelId: string) => {

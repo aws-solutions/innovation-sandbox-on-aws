@@ -3,7 +3,7 @@
 
 import { screen } from "@testing-library/react";
 import { FormProvider, useForm } from "react-hook-form";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { EditDeploymentConfigForm } from "@amzn/innovation-sandbox-frontend/domains/blueprints/components/forms/EditDeploymentConfigForm";

@@ -59,6 +59,7 @@ import { ItemAlreadyExists } from "@amzn/innovation-sandbox-commons/data/errors.
 import {
   AssignmentAction,
   AssignmentProcessingLock,
+  type AssignmentProcessingLockPlan,
   type AssignmentSyncStatus,
   DeriveAssignmentProjectionProps,
   DesiredAssignment,
@@ -131,17 +132,9 @@ export async function acquireAssignmentProcessingLock(
     resolvedOwner,
     expectedLease,
   } = props;
-  const requestedBy = props.requestedBy ?? userEmail;
   const { leaseStore, principalStore, idcService, logger } = services;
-
-  const isCritical = CRITICAL_INTENTS.includes(intent);
-  const releaseLockOnEventFailure =
-    props.releaseLockOnEventFailure ?? !isCritical;
-  const timeoutSeconds = isCritical
-    ? CRITICAL_LOCK_TIMEOUT_SECONDS
-    : NON_CRITICAL_LOCK_TIMEOUT_SECONDS;
-
-  const lockOwnerId = `${intent.toLowerCase()}-${randomUUID()}`;
+  const { timeoutSeconds, ...plan } = planAssignmentProcessingLock(props);
+  const { lockOwnerId } = plan;
 
   const { desiredCount, lock } = await acquireAssignmentLock(
     {
@@ -158,16 +151,47 @@ export async function acquireAssignmentProcessingLock(
     { leaseStore, principalStore, idcService, logger },
   );
 
+  return { ...plan, desiredCount, lock };
+}
+
+/**
+ * Chooses the lock owner, timeout and event-failure policy for an assignment
+ * processing operation. A lifecycle transition takes the lock itself with
+ * these values; see LeaseStore.applyLifecycleTransition.
+ */
+export function planAssignmentProcessingLock(
+  props: Pick<
+    TriggerAssignmentProcessingProps,
+    | "leaseId"
+    | "userEmail"
+    | "intent"
+    | "requestedBy"
+    | "releaseLockOnEventFailure"
+  >,
+): AssignmentProcessingLockPlan {
+  const { leaseId, userEmail, intent } = props;
+  const isCritical = CRITICAL_INTENTS.includes(intent);
   return {
     leaseId,
     userEmail,
     intent,
-    requestedBy,
-    lockOwnerId,
-    desiredCount,
-    lock,
-    releaseLockOnEventFailure,
+    requestedBy: props.requestedBy ?? userEmail,
+    lockOwnerId: `${intent.toLowerCase()}-${randomUUID()}`,
+    timeoutSeconds: isCritical
+      ? CRITICAL_LOCK_TIMEOUT_SECONDS
+      : NON_CRITICAL_LOCK_TIMEOUT_SECONDS,
+    releaseLockOnEventFailure: props.releaseLockOnEventFailure ?? !isCritical,
   };
+}
+
+/** The processing lock for a plan whose lock a lifecycle transition wrote. */
+export function assignmentProcessingLockFromTransition(
+  plan: AssignmentProcessingLockPlan,
+  lock: LeaseResourceLock,
+  desiredCount = 0,
+): AssignmentProcessingLock {
+  const { timeoutSeconds: _timeoutSeconds, ...lockPlan } = plan;
+  return { ...lockPlan, lock, desiredCount };
 }
 
 /**
@@ -278,7 +302,7 @@ async function acquireAssignmentLock(
     return { desiredCount: 0, lock };
   }
 
-  const enriched = await enrichWithOwner(
+  const enriched = await enrichDesiredAssignmentsWithOwner(
     { desiredAssignments, userEmail, defaultPermissionSetArn, resolvedOwner },
     { principalStore, idcService, logger },
   );
@@ -307,7 +331,7 @@ async function acquireAssignmentLock(
  * assignments and enriches them with display info. principalStore and
  * idcService are required.
  */
-async function enrichWithOwner(
+export async function enrichDesiredAssignmentsWithOwner(
   props: {
     desiredAssignments: DesiredAssignment[];
     userEmail: string;

@@ -6,7 +6,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DateTime } from "luxon";
 import { http, HttpResponse } from "msw";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { RequestLease } from "@amzn/innovation-sandbox-frontend/domains/leases/pages/RequestLease";
@@ -30,8 +30,8 @@ import {
 import type { PermissionSetReference } from "@amzn/innovation-sandbox-shared/types/permission-set.js";
 
 const mockNavigate = vi.fn();
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: () => mockNavigate,

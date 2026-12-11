@@ -4,7 +4,7 @@
 import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { useBulkLeaseActions } from "@amzn/innovation-sandbox-frontend/domains/leases/components/useBulkLeaseActions";

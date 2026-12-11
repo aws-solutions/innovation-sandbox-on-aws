@@ -10,7 +10,7 @@ import {
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useRef } from "react";
 import { FormProvider, useForm } from "react-hook-form";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
@@ -70,7 +70,7 @@ export const EditAccessAndSharing = () => {
     reset,
     formState: { isDirty, isValid },
   } = methods;
-  const initializedTemplateUuid = useRef<string>();
+  const initializedTemplateUuid = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!leaseTemplate) {

@@ -3,7 +3,7 @@
 
 import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "@amzn/innovation-sandbox-frontend/components/Markdown";

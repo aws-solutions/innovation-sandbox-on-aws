@@ -15,7 +15,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import { useBlocker } from "react-router-dom";
+import { useBlocker } from "react-router";
 
 const UnsavedChangesContext = createContext<
   (id: string, dirty: boolean) => void

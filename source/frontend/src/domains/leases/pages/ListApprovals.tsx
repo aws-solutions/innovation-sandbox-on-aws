@@ -1,12 +1,12 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Table } from "@aws-northstar/ui";
 import {
+  Alert,
+  Box,
   Button,
   ButtonDropdown,
   Header,
-  SpaceBetween,
 } from "@cloudscape-design/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { DateTime } from "luxon";
@@ -14,6 +14,11 @@ import { useEffect, useState } from "react";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
+import {
+  FilterableColumnDefinition,
+  FilterableTable,
+  withFilteringDefaults,
+} from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
 import { InfoLink } from "@amzn/innovation-sandbox-frontend/components/InfoLink";
 import { Markdown } from "@amzn/innovation-sandbox-frontend/components/Markdown";
 import { BatchActionReview } from "@amzn/innovation-sandbox-frontend/components/MultiSelectTableActionReview";
@@ -23,6 +28,7 @@ import {
   showSuccessToast,
 } from "@amzn/innovation-sandbox-frontend/components/Toast";
 import { assignmentPrincipalKey } from "@amzn/innovation-sandbox-frontend/domains/leases/assignments/assignmentPermissionSets";
+import { getLeaseDisplayName } from "@amzn/innovation-sandbox-frontend/domains/leases/helpers";
 import {
   useGetPendingApprovals,
   useReviewLease,
@@ -111,7 +117,16 @@ type ReviewModalContentProps = {
   setSelectedRequests: React.Dispatch<React.SetStateAction<LeaseView[]>>;
 };
 
-const createColumnDefinitions = (includeLinks: boolean) => [
+const FILTERING_PROPERTIES = withFilteringDefaults([
+  { key: "userEmail", propertyLabel: "Requested by" },
+  { key: "leaseId", propertyLabel: "Lease ID" },
+  { key: "originalLeaseTemplateName", propertyLabel: "Lease Template" },
+  { key: "comments", propertyLabel: "Comments", operators: [":", "!:"] },
+]);
+
+const createColumnDefinitions = (
+  includeLinks: boolean,
+): FilterableColumnDefinition<LeaseView>[] => [
   {
     id: "requestor",
     header: "Requested by",
@@ -222,7 +237,12 @@ export const ListApprovals = () => {
   const [selectedRequests, setSelectedRequests] = useState<LeaseView[]>([]);
 
   // api hooks
-  const { data: requests, isFetching, refetch } = useGetPendingApprovals();
+  const {
+    data: requests,
+    isFetching,
+    isError,
+    refetch,
+  } = useGetPendingApprovals();
   const { mutateAsync: reviewLease } = useReviewLease({
     skipInvalidation: true,
   });
@@ -256,11 +276,6 @@ export const ListApprovals = () => {
     });
   };
 
-  const handleSelectionChange = ({ detail }: { detail: any }) => {
-    const approvals = detail.selectedItems as LeaseView[];
-    setSelectedRequests(approvals);
-  };
-
   return (
     <ContentLayout
       disablePadding
@@ -274,36 +289,54 @@ export const ListApprovals = () => {
         </Header>
       }
     >
-      <Table
-        stripedRows
+      <FilterableTable<LeaseView>
+        title="Approvals"
         trackBy="leaseId"
         columnDefinitions={createColumnDefinitions(true)}
-        header="Approvals"
-        totalItemsCount={(requests || []).length}
-        items={requests || []}
-        selectedItems={selectedRequests}
-        onSelectionChange={handleSelectionChange}
+        initialSortingColumn={{ sortingField: "userEmail" }}
+        getItemLabel={(lease) =>
+          `${lease.userEmail}, ${getLeaseDisplayName(lease)}`
+        }
+        filteringProperties={FILTERING_PROPERTIES}
+        items={requests ?? []}
         loading={isFetching}
-        actions={
-          <SpaceBetween direction="horizontal" size="s">
-            <Button
-              iconName="refresh"
-              onClick={() => refetch()}
-              disabled={isFetching}
-            />
-            <ButtonDropdown
-              disabled={selectedRequests.length === 0}
-              items={[
-                { text: "Approve request(s)", id: "approve" },
-                { text: "Deny request(s)", id: "deny" },
-              ]}
-              onItemClick={({ detail }) => {
-                showReviewModal(detail.id === "approve" ? "approve" : "deny");
-              }}
+        loadingText="Loading approvals..."
+        selectionType="multi"
+        pageScopedSelection
+        selectedItems={selectedRequests}
+        onSelectionChange={setSelectedRequests}
+        onRefresh={() => refetch()}
+        refreshAriaLabel="Refresh approvals"
+        emptyContent={
+          <Box textAlign="center" color="inherit" variant="p">
+            No pending approvals
+          </Box>
+        }
+        isError={isError}
+        errorContent={
+          <Box textAlign="center" color="inherit" padding="l">
+            <Alert
+              type="error"
+              header="Failed to load approvals"
+              action={<Button onClick={() => refetch()}>Retry</Button>}
             >
-              Actions
-            </ButtonDropdown>
-          </SpaceBetween>
+              An error occurred while fetching lease requests.
+            </Alert>
+          </Box>
+        }
+        headerActions={
+          <ButtonDropdown
+            disabled={selectedRequests.length === 0}
+            items={[
+              { text: "Approve request(s)", id: "approve" },
+              { text: "Deny request(s)", id: "deny" },
+            ]}
+            onItemClick={({ detail }) => {
+              showReviewModal(detail.id === "approve" ? "approve" : "deny");
+            }}
+          >
+            Actions
+          </ButtonDropdown>
         }
       />
     </ContentLayout>

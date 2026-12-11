@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import createWrapper from "@cloudscape-design/components/test-utils/dom";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { showErrorToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
@@ -46,8 +46,8 @@ vi.mock(
   },
 );
 
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: () => mockNavigate,
@@ -309,19 +309,31 @@ describe("AddLeaseTemplate", () => {
       name: "AuditorAccess",
       description: "Read-only sandbox access",
     };
+    const complianceAuditorPermissionSet = {
+      permissionSetArn:
+        "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-3123456789abcdef",
+      permissionSetId: "ps-3123456789abcdef",
+      name: "ComplianceAuditor",
+      description: "Compliance sandbox access",
+    };
+    const catalog = [
+      builtInPermissionSet,
+      developerPermissionSet,
+      complianceAuditorPermissionSet,
+      auditorPermissionSet,
+    ];
     server.use(
-      http.get(`${getConfig().ApiUrl}/permissionSets`, () =>
-        HttpResponse.json({
+      http.get(`${getConfig().ApiUrl}/permissionSets`, ({ request }) => {
+        const query = new URL(request.url).searchParams.get("q") ?? "";
+        return HttpResponse.json({
           status: "success",
           data: {
-            result: [
-              builtInPermissionSet,
-              developerPermissionSet,
-              auditorPermissionSet,
-            ],
+            result: catalog.filter(({ name }) =>
+              name.toLowerCase().includes(query.toLowerCase()),
+            ),
           },
-        }),
-      ),
+        });
+      }),
     );
 
     renderComponent();
@@ -329,8 +341,48 @@ describe("AddLeaseTemplate", () => {
     await fillFormAndNavigate(user, {
       onPermissionProfileStep: async () => {
         await user.click(screen.getByLabelText("Add permission sets"));
+        const listbox = within(screen.getByRole("listbox"));
+        const auditorOption = await listbox.findByRole("option", {
+          name: /AuditorAccess/,
+        });
+        const dropdown = createWrapper().findMultiselect()!.findDropdown();
+        const optionOrder = () =>
+          dropdown
+            .findOptions()
+            .map((option) => option.findLabel().getElement().textContent);
+        const searchInput = screen.getByRole("combobox");
+        const initialOrder = optionOrder();
+
+        // Selecting a later result must keep adjacent options where they were.
+        await user.click(auditorOption);
+        expect(optionOrder()).toEqual(initialOrder);
+        expect(auditorOption).toHaveAttribute("aria-checked", "true");
+        expect(searchInput).toHaveFocus();
+        await user.click(auditorOption);
+        expect(optionOrder()).toEqual(initialOrder);
+        expect(auditorOption).toHaveAttribute("aria-checked", "false");
+
         await user.click(await screen.findByText("DeveloperAccess"));
-        await user.click(await screen.findByText("AuditorAccess"));
+        await user.type(searchInput, "auditor");
+        const filteredOrder = [
+          builtInPermissionSet.name,
+          complianceAuditorPermissionSet.name,
+          auditorPermissionSet.name,
+          developerPermissionSet.name,
+        ];
+        await waitFor(() => expect(optionOrder()).toEqual(filteredOrder));
+        const filteredAuditorOption = dropdown
+          .findOptionByValue(auditorPermissionSet.permissionSetArn)!
+          .getElement()
+          .closest('[role="option"]')!;
+        await user.click(filteredAuditorOption);
+        expect(optionOrder()).toEqual(filteredOrder);
+        await user.click(filteredAuditorOption);
+        expect(optionOrder()).toEqual(filteredOrder);
+        expect(filteredAuditorOption).toHaveAttribute("aria-checked", "false");
+        await user.click(filteredAuditorOption);
+        expect(optionOrder()).toEqual(filteredOrder);
+        await user.keyboard("{Escape}");
         await user.click(
           screen.getByRole("button", {
             name: "Set DeveloperAccess as default permission set",

@@ -1,12 +1,15 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen, waitFor, within } from "@testing-library/react";
+import createWrapper from "@cloudscape-design/components/test-utils/dom";
+import { KeyCode } from "@cloudscape-design/test-utils-core/utils";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { describe, expect, test, vi } from "vitest";
 
+import { showSuccessToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
 import { SandboxAccountView } from "@amzn/innovation-sandbox-frontend/domains/accounts/model";
 import { ListAccounts } from "@amzn/innovation-sandbox-frontend/domains/accounts/pages/ListAccounts";
 import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
@@ -32,8 +35,16 @@ window.ResizeObserver = ResizeObserver;
 const mockNavigate = vi.fn();
 const mockSetBreadcrumb = vi.fn();
 
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
+// Toasts render into a ToastContainer these tests don't mount; mock them so a
+// batch's success can be asserted directly. The review modal shows "Success"
+// only briefly before it closes, so asserting on that text races the close.
+vi.mock("@amzn/innovation-sandbox-frontend/components/Toast", () => ({
+  showErrorToast: vi.fn(),
+  showSuccessToast: vi.fn(),
+}));
+
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual("react-router");
   return {
     ...actual,
     useNavigate: () => mockNavigate,
@@ -158,7 +169,9 @@ describe("ListAccounts", () => {
     await screen.findByText(mockAccounts[0].awsAccountId);
     await screen.findByText(mockAccounts[1].awsAccountId);
 
-    const refreshButton = screen.getByTestId("refresh-button");
+    const refreshButton = screen.getByRole("button", {
+      name: "Refresh accounts",
+    });
     expect(refreshButton).not.toBeDisabled();
     await user.click(refreshButton);
 
@@ -173,14 +186,21 @@ describe("ListAccounts", () => {
   });
 
   test("filters accounts based on status", async () => {
-    const user = userEvent.setup();
     renderComponent();
 
     await screen.findByText(mockAccounts[0].awsAccountId);
     await screen.findByText(mockAccounts[1].awsAccountId);
-    const filterInput = screen.getByPlaceholderText("Search");
+    const propertyFilter = createWrapper().findPropertyFilter()!;
+    expect(propertyFilter.findNativeInput().getElement()).toHaveAttribute(
+      "placeholder",
+      "Filter accounts",
+    );
 
-    await user.type(filterInput, "Available");
+    // Free text becomes a filter token when the user presses Enter.
+    act(() => {
+      propertyFilter.setInputValue("Available");
+      propertyFilter.findNativeInput().keydown(KeyCode.enter);
+    });
     await waitFor(() => {
       expect(
         screen.getByText(mockAccounts[0].awsAccountId),
@@ -190,8 +210,9 @@ describe("ListAccounts", () => {
       ).not.toBeInTheDocument();
     });
 
-    await user.clear(filterInput);
-
+    act(() => {
+      propertyFilter.findRemoveAllButton()!.click();
+    });
     await waitFor(() => {
       expect(
         screen.getByText(mockAccounts[0].awsAccountId),
@@ -450,7 +471,7 @@ describe("ListAccounts", () => {
     // Refresh; the account comes back Quarantine. Gate on the reconciled row
     // rendering rather than on request receipt to avoid racing the react-query
     // commit and the reconciliation that follows it.
-    await user.click(screen.getByTestId("refresh-button"));
+    await user.click(screen.getByRole("button", { name: "Refresh accounts" }));
     await waitFor(() => {
       const refreshedRow = screen.getByText(target.awsAccountId).closest("tr");
       expect(within(refreshedRow!).getByText("Quarantine")).toBeInTheDocument();
@@ -530,7 +551,7 @@ describe("ListAccounts", () => {
       ).getByRole("checkbox"),
     );
 
-    await user.click(screen.getByTestId("refresh-button"));
+    await user.click(screen.getByRole("button", { name: "Refresh accounts" }));
     await waitFor(() => {
       const refreshedRow = screen
         .getByText(becomesQuarantine.awsAccountId)
@@ -580,7 +601,7 @@ describe("ListAccounts", () => {
     expect(screen.getByText("Actions").closest("button")).not.toBeDisabled();
 
     // Refresh; the selected account is no longer part of the pool.
-    await user.click(screen.getByTestId("refresh-button"));
+    await user.click(screen.getByRole("button", { name: "Refresh accounts" }));
     await waitFor(() =>
       expect(screen.queryByText(target.awsAccountId)).not.toBeInTheDocument(),
     );
@@ -672,13 +693,19 @@ describe("ListAccounts", () => {
   });
 
   test("successfully ejects account and shows success toast", async () => {
+    const ejectedAccountIds: string[] = [];
+    vi.mocked(showSuccessToast).mockClear();
     server.use(
-      http.post(`${getConfig().ApiUrl}/accounts/:accountId/eject`, () => {
-        return HttpResponse.json({
-          status: "success",
-          data: {},
-        });
-      }),
+      http.post(
+        `${getConfig().ApiUrl}/accounts/:accountId/eject`,
+        ({ params }) => {
+          ejectedAccountIds.push(String(params.accountId));
+          return HttpResponse.json({
+            status: "success",
+            data: {},
+          });
+        },
+      ),
     );
 
     renderComponent();
@@ -710,9 +737,12 @@ describe("ListAccounts", () => {
     });
     await user.click(submitButton);
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Success")).toHaveLength(1);
-    });
+    await waitFor(() =>
+      expect(showSuccessToast).toHaveBeenCalledWith(
+        "Account(s) were successfully ejected from the account pool.",
+      ),
+    );
+    expect(ejectedAccountIds).toEqual([account!.awsAccountId]);
   });
 
   test("handles eject account failure and shows error", async () => {
@@ -763,10 +793,13 @@ describe("ListAccounts", () => {
   });
 
   test("successfully retries cleanup and shows success", async () => {
+    const cleanupAccountIds: string[] = [];
+    vi.mocked(showSuccessToast).mockClear();
     server.use(
       http.post(
         `${getConfig().ApiUrl}/accounts/:accountId/retryCleanup`,
-        () => {
+        ({ params }) => {
+          cleanupAccountIds.push(String(params.accountId));
           return HttpResponse.json({
             status: "success",
             data: {},
@@ -808,11 +841,14 @@ describe("ListAccounts", () => {
     });
     await user.click(submitButton);
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Success")).toHaveLength(
-        filteredAccounts.length,
-      );
-    });
+    await waitFor(() =>
+      expect(showSuccessToast).toHaveBeenCalledWith(
+        "Account(s) were successfully sent to retry cleanup",
+      ),
+    );
+    expect(cleanupAccountIds.sort()).toEqual(
+      filteredAccounts.map(({ awsAccountId }) => awsAccountId).sort(),
+    );
   });
 
   test("opens quarantine modal with warning copy when 'Quarantine account' is selected", async () => {

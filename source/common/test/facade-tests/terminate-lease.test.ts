@@ -33,6 +33,10 @@ import {
 import { createMockOf } from "@amzn/innovation-sandbox-commons/test/mocking/mock-utils.js";
 import { datetimeAsString } from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
 import {
+  RollbackFailedError,
+  TransactionFailedAndRolledBack,
+} from "@amzn/innovation-sandbox-commons/utils/transactions.js";
+import {
   type IdcIdentity,
   IdcIdentitySchema,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
@@ -126,23 +130,23 @@ describe("InnovationSandbox.terminateLease()", () => {
       "CleanUp",
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...lease,
-      ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
-      status: "ManuallyTerminated",
-      endDate: currentDateTime.toISO(),
-      lifecycleDispatch: null,
+    // One guarded write takes the TERMINATE lock and ends the lease
+    // (no desiredAssignments — processor handles clearing).
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith({
+      lease,
+      lockOwnerId: expect.stringMatching(/^terminate-/),
+      timeoutSeconds: 900,
+      transition: {
+        type: "TERMINATE",
+        expiredStatus: "ManuallyTerminated",
+        endDate: currentDateTime.toISO(),
+        ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
+      },
     });
-
-    // Acquires lock with TERMINATE intent (no desiredAssignments — processor handles clearing)
-    expect(mockContext.leaseStore.acquireLock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        leaseId: lease.uuid,
-        userEmail: lease.userEmail,
-        timeoutSeconds: 900,
-        meta: { intent: "TERMINATE" },
-      }),
-    );
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    expect(mockContext.leaseStore.acquireLock).not.toHaveBeenCalled();
 
     // AssignmentRequested event emitted with TERMINATE intent
     expect(mockContext.eventBridgeClient.sendIsbEvent).toHaveBeenCalledWith(
@@ -201,13 +205,19 @@ describe("InnovationSandbox.terminateLease()", () => {
       "CleanUp",
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...lease,
-      ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
-      status: "Expired",
-      endDate: currentDateTime.toISO(),
-      lifecycleDispatch: null,
-    });
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lease,
+        transition: {
+          type: "TERMINATE",
+          expiredStatus: "Expired",
+          endDate: currentDateTime.toISO(),
+          ttl: Math.floor(currentDateTime.plus({ days: 30 }).valueOf() / 1000),
+        },
+      }),
+    );
 
     // No assignment records → backward compat path
 
@@ -447,10 +457,14 @@ describe("InnovationSandbox.terminateLease()", () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
       expect.objectContaining({
-        uuid: lease.uuid,
-        status: "ManuallyTerminated",
+        lease,
+        transition: expect.objectContaining({
+          expiredStatus: "ManuallyTerminated",
+        }),
       }),
     );
     const [, terminatedLog] = mockContext.logger.info.mock.calls.find(
@@ -518,6 +532,101 @@ describe("InnovationSandbox.terminateLease()", () => {
     expect(
       mockContext.organizationsTaggingService.updateStatusTag,
     ).not.toHaveBeenCalled();
+    // The account stays where it is; only the lease transition is applied.
+    expect(mockContext.orgsService.moveAccount).not.toHaveBeenCalled();
+    expect(mockContext.leaseStore.applyLifecycleTransition).toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      "the lease changed after it was read",
+      "ConcurrentDataModificationException",
+    ],
+    ["another operation holds the lease lock", "ResourceLockConflictError"],
+  ] as const)(
+    "has no OU, metadata or event side effect when %s",
+    async (_case, errorName) => {
+      const errors =
+        await import("@amzn/innovation-sandbox-commons/data/errors.js");
+      const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+        status: "Active",
+        awsAccountId: mockLeaseAccount.awsAccountId,
+        userEmail: mockUser.email,
+        blueprintId: "660e8400-e29b-41d4-a716-446655440001",
+      });
+      mockContext.leaseStore.applyLifecycleTransition.mockRejectedValue(
+        new errors[errorName]("conflict"),
+      );
+
+      await expect(
+        InnovationSandbox.terminateLease(
+          { lease, expiredStatus: "ManuallyTerminated" },
+          mockContext,
+        ),
+      ).rejects.toThrow(errors[errorName]);
+
+      expect(mockContext.orgsService.moveAccount).not.toHaveBeenCalled();
+      expect(
+        mockContext.blueprintDeploymentService.deleteStackInstancesMetadata,
+      ).not.toHaveBeenCalled();
+      expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
+      expect(
+        mockContext.eventBridgeClient.sendIsbEvents,
+      ).not.toHaveBeenCalled();
+      expect(
+        mockContext.leaseStore.revertLifecycleTransition,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  test("reverts the transition and sends nothing when the OU move fails", async () => {
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Active",
+      awsAccountId: mockLeaseAccount.awsAccountId,
+      userEmail: mockUser.email,
+    });
+    mockContext.orgsService.moveAccount.mockRejectedValue(
+      new Error("OU move failed"),
+    );
+
+    await expect(
+      InnovationSandbox.terminateLease(
+        { lease, expiredStatus: "ManuallyTerminated" },
+        mockContext,
+      ),
+    ).rejects.toThrow("OU move failed");
+
+    const [applied] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(
+      mockContext.leaseStore.revertLifecycleTransition,
+    ).toHaveBeenCalledWith(applied);
+    expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
+    expect(mockContext.eventBridgeClient.sendIsbEvents).not.toHaveBeenCalled();
+  });
+
+  test("surfaces a failed revert as RollbackFailedError caused by the OU move error", async () => {
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Active",
+      awsAccountId: mockLeaseAccount.awsAccountId,
+      userEmail: mockUser.email,
+    });
+    const moveError = new Error("OU move failed");
+    mockContext.orgsService.moveAccount.mockRejectedValue(moveError);
+    mockContext.leaseStore.revertLifecycleTransition.mockRejectedValue(
+      new Error("throttled"),
+    );
+
+    const failure = await InnovationSandbox.terminateLease(
+      { lease, expiredStatus: "ManuallyTerminated" },
+      mockContext,
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(RollbackFailedError);
+    const cause = (failure as RollbackFailedError).cause;
+    expect(cause).toBeInstanceOf(TransactionFailedAndRolledBack);
+    expect((cause as TransactionFailedAndRolledBack).cause).toBe(moveError);
+    expect(mockContext.eventBridgeClient.sendIsbEvents).not.toHaveBeenCalled();
   });
 
   test("status-tag failure does not block the lifecycle", async () => {
@@ -539,7 +648,7 @@ describe("InnovationSandbox.terminateLease()", () => {
     expect(mockContext.eventBridgeClient.sendIsbEvents).toHaveBeenCalled();
   });
 
-  test("propagates error when acquireLock fails with ResourceLockConflictError", async () => {
+  test("propagates error when the TERMINATE lock is held, changing nothing", async () => {
     const { ResourceLockConflictError } =
       await import("@amzn/innovation-sandbox-commons/data/errors.js");
     const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
@@ -548,21 +657,18 @@ describe("InnovationSandbox.terminateLease()", () => {
       userEmail: mockUser.email,
     });
 
-    mockContext.leaseStore.acquireLock.mockRejectedValue(
+    mockContext.leaseStore.applyLifecycleTransition.mockRejectedValue(
       new ResourceLockConflictError("Lock held by another operation"),
     );
-
     await expect(
       InnovationSandbox.terminateLease(
         { lease, expiredStatus: "ManuallyTerminated" },
         mockContext,
       ),
     ).rejects.toThrow("Lock held by another operation");
-
-    // Lease status was updated before lock acquisition attempt
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "ManuallyTerminated" }),
-    );
+    // The lock and status share one write, so nothing changed.
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    expect(mockContext.orgsService.moveAccount).not.toHaveBeenCalled();
 
     // CleanAccountRequest and LeaseTerminatedEvent NOT sent (error thrown before sendIsbEvents)
     expect(mockContext.eventBridgeClient.sendIsbEvents).not.toHaveBeenCalled();
@@ -587,7 +693,7 @@ describe("InnovationSandbox.terminateLease()", () => {
     ).rejects.toThrow("EventBridge throttled");
 
     // Lock was acquired but NOT released (critical intent holds lock)
-    expect(mockContext.leaseStore.acquireLock).toHaveBeenCalled();
+    expect(mockContext.leaseStore.applyLifecycleTransition).toHaveBeenCalled();
     expect(mockContext.leaseStore.releaseLock).not.toHaveBeenCalled();
   });
 
@@ -609,6 +715,7 @@ describe("InnovationSandbox.terminateLease()", () => {
         leaseId: lease.uuid,
         userEmail: lease.userEmail,
         intent: "TERMINATE",
+        expectedStatus: "ManuallyTerminated",
       },
     );
     expect(
@@ -641,10 +748,11 @@ describe("InnovationSandbox.terminateLease()", () => {
       ),
     ).rejects.toThrow("EventBridge throttled");
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
       expect.objectContaining({
-        status: "ManuallyTerminated",
-        lifecycleDispatch: null,
+        transition: expect.objectContaining({ type: "TERMINATE" }),
       }),
     );
     expect(

@@ -3,7 +3,7 @@
 
 import { Button, Header, SpaceBetween } from "@cloudscape-design/components";
 import { useCallback, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { ErrorPanel } from "@amzn/innovation-sandbox-frontend/components/ErrorPanel";
 import { InfoPanel } from "@amzn/innovation-sandbox-frontend/components/InfoPanel";

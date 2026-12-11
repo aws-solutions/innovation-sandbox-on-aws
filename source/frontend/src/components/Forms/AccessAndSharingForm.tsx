@@ -357,25 +357,35 @@ export function AccessAndSharingForm({
 
   const selectionAtLimit =
     selectedPermissionSets.length >= MAX_ALLOWED_PERMISSION_SETS;
-  const permissionSetOptions = [
-    ...new Map(
-      [
-        ...selectedPermissionSets,
-        ...bootstrapCatalog.permissionSets,
-        ...catalog.permissionSets,
-      ].map((permissionSet) => [permissionSet.permissionSetArn, permissionSet]),
-    ).values(),
-  ].map((permissionSet) => ({
-    ...toOption(permissionSet),
-    disabled:
-      permissionSet.permissionSetArn ===
-        defaultPermissionSet?.permissionSetArn ||
-      (selectionAtLimit &&
-        !selectedPermissionSets.some(
-          (selected) =>
-            selected.permissionSetArn === permissionSet.permissionSetArn,
-        )),
-  }));
+  const catalogOrderedPermissionSets = new Map(
+    [...bootstrapCatalog.permissionSets, ...catalog.permissionSets].map(
+      (permissionSet) => [
+        permissionSet.permissionSetArn,
+        toReference(permissionSet),
+      ],
+    ),
+  );
+  // Keep catalog rows in place when selection changes. Keep saved selections
+  // visible even if the current catalog page or search does not include them.
+  for (const [arn, permissionSet] of knownPermissionSets) {
+    if (!catalogOrderedPermissionSets.has(arn)) {
+      catalogOrderedPermissionSets.set(arn, permissionSet);
+    }
+  }
+  const permissionSetOptions = Array.from(
+    catalogOrderedPermissionSets.values(),
+    (permissionSet) => ({
+      ...toOption(permissionSet),
+      disabled:
+        permissionSet.permissionSetArn ===
+          defaultPermissionSet?.permissionSetArn ||
+        (selectionAtLimit &&
+          !selectedPermissionSets.some(
+            (selected) =>
+              selected.permissionSetArn === permissionSet.permissionSetArn,
+          )),
+    }),
+  );
   const selectedOptions = selectedPermissionSets.map((permissionSet) => ({
     ...toOption(permissionSet),
     disabled:

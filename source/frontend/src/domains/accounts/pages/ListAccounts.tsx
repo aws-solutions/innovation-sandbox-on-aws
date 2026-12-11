@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Table } from "@aws-northstar/ui";
 import {
   Alert,
   Button,
@@ -14,12 +13,17 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { DateTime } from "luxon";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import { AccountLoginLink } from "@amzn/innovation-sandbox-frontend/components/AccountLoginLink";
 import { AccountsSummary } from "@amzn/innovation-sandbox-frontend/components/AccountsSummary";
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
+import {
+  FilterableColumnDefinition,
+  FilterableTable,
+  withFilteringDefaults,
+} from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
 import { Markdown } from "@amzn/innovation-sandbox-frontend/components/Markdown";
 import { BatchActionReview } from "@amzn/innovation-sandbox-frontend/components/MultiSelectTableActionReview";
 import { TextLink } from "@amzn/innovation-sandbox-frontend/components/TextLink";
@@ -85,7 +89,16 @@ const AccessCell = ({ account }: { account: SandboxAccountView }) => (
   <AccountLoginLink accountId={account.awsAccountId} wrapText={false} />
 );
 
-const createColumnDefinitions = (includeLinks: boolean) =>
+const FILTERING_PROPERTIES = withFilteringDefaults([
+  { key: "awsAccountId", propertyLabel: "Account ID" },
+  { key: "status", propertyLabel: "Status" },
+  { key: "name", propertyLabel: "Name" },
+  { key: "email", propertyLabel: "Email" },
+]);
+
+const createColumnDefinitions = (
+  includeLinks: boolean,
+): FilterableColumnDefinition<SandboxAccountView>[] =>
   [
     {
       id: "awsAccountId",
@@ -419,11 +432,6 @@ export const ListAccounts = () => {
     });
   };
 
-  const handleSelectionChange = ({ detail }: any) => {
-    const accounts = detail.selectedItems as SandboxAccountView[];
-    setSelectedAccounts(accounts);
-  };
-
   return (
     <ContentLayout
       disablePadding
@@ -449,77 +457,74 @@ export const ListAccounts = () => {
           onFilterUpdated={setFilter}
         />
         <Container>
-          <Table
-            data-embedded-table
+          <FilterableTable<SandboxAccountView>
             variant="embedded"
-            stripedRows
+            title="Accounts"
             trackBy="awsAccountId"
             columnDefinitions={createColumnDefinitions(true)}
-            header="Accounts"
+            initialSortingColumn={{ sortingField: "awsAccountId" }}
+            getItemLabel={(account) => account.awsAccountId}
+            filteringProperties={FILTERING_PROPERTIES}
             items={filteredAccounts}
-            selectedItems={selectedAccounts}
-            onSelectionChange={handleSelectionChange}
             loading={isFetching}
-            actions={
-              <SpaceBetween direction="horizontal" size="s">
-                <Button
-                  iconName="refresh"
-                  data-testid="refresh-button"
-                  onClick={() => refetch()}
-                  disabled={isFetching}
-                />
-                <ButtonDropdown
-                  disabled={selectedAccounts.length === 0}
-                  items={[
-                    { text: "Eject account", id: "eject" },
-                    {
-                      text: "Retry cleanup",
-                      id: "retryCleanup",
-                      // Every selected account must be in a retryable status
-                      // (Quarantine/CleanUp) AND free of a live cleanup lock —
-                      // a live lock means an execution is already running and
-                      // retrying would race it (an expired lock is the stuck
-                      // case the retry recovers, so it does not block).
-                      disabled: !selectedAccounts.every(
+            loadingText="Loading accounts..."
+            selectionType="multi"
+            pageScopedSelection
+            selectedItems={selectedAccounts}
+            onSelectionChange={setSelectedAccounts}
+            onRefresh={() => refetch()}
+            refreshAriaLabel="Refresh accounts"
+            headerActions={
+              <ButtonDropdown
+                disabled={selectedAccounts.length === 0}
+                items={[
+                  { text: "Eject account", id: "eject" },
+                  {
+                    text: "Retry cleanup",
+                    id: "retryCleanup",
+                    // Every selected account must be in a retryable status
+                    // (Quarantine/CleanUp) AND free of a live cleanup lock —
+                    // a live lock means an execution is already running and
+                    // retrying would race it (an expired lock is the stuck
+                    // case the retry recovers, so it does not block).
+                    disabled: !selectedAccounts.every(
+                      (x) =>
+                        (x.status === "Quarantine" || x.status === "CleanUp") &&
+                        !isCleanupLockActive(x),
+                    ),
+                    disabledReason: selectedAccounts.some(isCleanupLockActive)
+                      ? "A cleanup is already running for a selected account. Wait for it to finish before retrying."
+                      : undefined,
+                  },
+                  {
+                    text: "Quarantine account",
+                    id: "quarantine",
+                    disabled:
+                      // disable quarantine option unless all selected accounts are in available, active, or frozen
+                      !selectedAccounts.every(
                         (x) =>
-                          (x.status === "Quarantine" ||
-                            x.status === "CleanUp") &&
-                          !isCleanupLockActive(x),
+                          x.status === "Available" ||
+                          x.status === "Active" ||
+                          x.status === "Frozen",
                       ),
-                      disabledReason: selectedAccounts.some(isCleanupLockActive)
-                        ? "A cleanup is already running for a selected account. Wait for it to finish before retrying."
-                        : undefined,
-                    },
-                    {
-                      text: "Quarantine account",
-                      id: "quarantine",
-                      disabled:
-                        // disable quarantine option unless all selected accounts are in available, active, or frozen
-                        !selectedAccounts.every(
-                          (x) =>
-                            x.status === "Available" ||
-                            x.status === "Active" ||
-                            x.status === "Frozen",
-                        ),
-                    },
-                  ]}
-                  onItemClick={({ detail }) => {
-                    switch (detail.id) {
-                      case "eject":
-                        showEjectModal();
-                        break;
-                      case "retryCleanup":
-                        showCleanupModal();
-                        break;
-                      case "quarantine":
-                        showQuarantineModal();
-                        break;
-                    }
-                  }}
-                >
-                  Actions
-                </ButtonDropdown>
-              </SpaceBetween>
+                  },
+                ]}
+                onItemClick={({ detail }) => {
+                  switch (detail.id) {
+                    case "eject":
+                      showEjectModal();
+                      break;
+                    case "retryCleanup":
+                      showCleanupModal();
+                      break;
+                    case "quarantine":
+                      showQuarantineModal();
+                      break;
+                  }
+                }}
+              >
+                Actions
+              </ButtonDropdown>
             }
           />
         </Container>

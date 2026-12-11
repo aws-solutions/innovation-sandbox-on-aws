@@ -4,13 +4,22 @@ import { Logger } from "@aws-lambda-powertools/logger";
 
 import { BlueprintStore } from "@amzn/innovation-sandbox-commons/data/blueprint/blueprint-store.js";
 import { PutResult } from "@amzn/innovation-sandbox-commons/data/common-types.js";
+import {
+  ConcurrentDataModificationException,
+  ResourceLockConflictError,
+} from "@amzn/innovation-sandbox-commons/data/errors.js";
 import { GlobalConfig } from "@amzn/innovation-sandbox-commons/data/global-config/global-config.js";
 import { LeaseTemplateStore } from "@amzn/innovation-sandbox-commons/data/lease-template/lease-template-store.js";
 import { PersistedLeaseTemplate } from "@amzn/innovation-sandbox-commons/data/lease-template/lease-template.js";
-import { LeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
+import {
+  LeaseLifecycleTransitionProps,
+  LeaseLifecycleTransitionResult,
+  LeaseStore,
+} from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
 import {
   PersistedLease,
   PersistedMonitoredLease,
+  PersistedMonitoredLeaseSchema,
   PersistedPendingLease,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
 import { PrincipalStore } from "@amzn/innovation-sandbox-commons/data/principal/principal-store.js";
@@ -44,13 +53,13 @@ import { LeaseUnfrozenEvent } from "@amzn/innovation-sandbox-commons/events/leas
 import { BlueprintDeploymentService } from "@amzn/innovation-sandbox-commons/isb-services/blueprint-deployment-service.js";
 import { IdcService } from "@amzn/innovation-sandbox-commons/isb-services/idc-service.js";
 import {
-  acquireAssignmentProcessingLock,
+  assignmentProcessingLockFromTransition,
   enrichDesiredAssignments,
+  enrichDesiredAssignmentsWithOwner,
   IneligibleLeaseOwnerError,
   normalizeAssignmentsWithOwner,
+  planAssignmentProcessingLock,
   publishAssignmentProcessingRequest,
-  releaseAssignmentProcessingLock,
-  triggerAssignmentProcessing,
 } from "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js";
 import { OrganizationsTaggingService } from "@amzn/innovation-sandbox-commons/isb-services/organizations-tagging-service.js";
 import type { ResolvedPermissionSetConfig } from "@amzn/innovation-sandbox-commons/isb-services/permission-set/index.js";
@@ -80,7 +89,10 @@ import {
   nowAsIsoDatetimeString,
   parseDatetime,
 } from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
-import { Transaction } from "@amzn/innovation-sandbox-commons/utils/transactions.js";
+import {
+  RollbackFailedError,
+  Transaction,
+} from "@amzn/innovation-sandbox-commons/utils/transactions.js";
 import { resolveBedrockTokenMonitoringEnabled } from "@amzn/innovation-sandbox-shared/types/configuration.js";
 import {
   DesiredAssignment,
@@ -88,7 +100,6 @@ import {
   isActiveLease,
   isFrozenLease,
   isMonitoredLease,
-  LeaseKeySchema,
   LeaseStatus,
   MonitoredLeaseStatusSchema,
 } from "@amzn/innovation-sandbox-shared/types/lease.js";
@@ -131,6 +142,94 @@ export type IsbContext<T extends { [key: string]: any }> = T & {
   logger: Logger;
   tracer: Tracer;
 };
+
+/** Short lock fencing a reset; released after post-transition work finishes or fails. */
+const RESET_LOCK_TIMEOUT_SECONDS = 120;
+
+/**
+ * Applies a lease lifecycle transition, then moves its account. The lease
+ * write runs first, so a lease conflict moves no account. If the move throws,
+ * the transition is reverted (scoped to this operation's lock and target
+ * status) before the move error is surfaced. A failed revert is logged and
+ * surfaced as RollbackFailedError (caused by the move error): the lease then
+ * keeps its target state and lock until the lock expires. An ambiguous
+ * partial commit on the account side is not reconciled here.
+ */
+async function transitionLeaseThenMoveAccount(
+  props: {
+    transition: LeaseLifecycleTransitionProps;
+    account: PersistedSandboxAccount;
+    sourceOu: IsbOu;
+    destinationOu: IsbOu;
+  },
+  context: {
+    leaseStore: LeaseStore;
+    orgsService: SandboxOuService;
+    logger: Logger;
+  },
+): Promise<LeaseLifecycleTransitionResult> {
+  const { transition, account, sourceOu, destinationOu } = props;
+  const { leaseStore, orgsService, logger } = context;
+
+  const result = await leaseStore.applyLifecycleTransition(transition);
+  try {
+    await orgsService
+      .transactionalMoveAccount(account, sourceOu, destinationOu)
+      .complete();
+  } catch (error) {
+    try {
+      await leaseStore.revertLifecycleTransition(transition);
+    } catch (revertError) {
+      logger.error(
+        "Failed to revert lease lifecycle transition after account move failure",
+        {
+          leaseId: transition.lease.uuid,
+          transition: transition.transition.type,
+          lockOwnerId: transition.lockOwnerId,
+          errorMessage:
+            revertError instanceof Error
+              ? revertError.message
+              : String(revertError),
+        },
+      );
+      throw new RollbackFailedError(
+        `Failed to revert the ${transition.transition.type} transition of lease ${transition.lease.uuid} after the account move failed`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  return result;
+}
+
+/**
+ * Best-effort rollback for an auto-approval that failed before the request
+ * completed. The conditional delete keeps any lease that already advanced or
+ * changed, and rollback failure never replaces the approval error.
+ */
+async function rollbackFailedAutoApproval(
+  lease: PersistedLease,
+  context: { leaseStore: LeaseStore; logger: Logger },
+): Promise<void> {
+  const { leaseStore, logger } = context;
+  try {
+    const deleted = await leaseStore.deleteUnchangedPendingLease(lease);
+    if (!deleted) {
+      logger.warn(
+        "Kept the lease after its auto-approval failed because it changed after this request created it",
+        searchableLeaseProperties(lease),
+      );
+    }
+  } catch (rollbackError) {
+    logger.error("Failed to delete the lease after its auto-approval failed", {
+      ...searchableLeaseProperties(lease),
+      errorMessage:
+        rollbackError instanceof Error
+          ? rollbackError.message
+          : String(rollbackError),
+    });
+  }
+}
 
 export class InnovationSandbox {
   private constructor() {
@@ -352,9 +451,9 @@ export class InnovationSandbox {
             context,
           )
         ).newItem;
-      } catch (e) {
-        await leaseStore.delete(LeaseKeySchema.parse(newLease));
-        throw e;
+      } catch (approvalError) {
+        await rollbackFailedAutoApproval(newLease, { leaseStore, logger });
+        throw approvalError;
       }
     } else {
       await isbEventBridgeClient.sendIsbEvent(
@@ -427,35 +526,31 @@ export class InnovationSandbox {
       );
     }
 
-    // Acquire the assignment lock BEFORE mutating the lease. A conflict must
-    // leave the lease untouched — acquiring afterwards allowed the status/OU
-    // change to commit while the caller was told the operation failed.
-    const assignmentLock = await acquireAssignmentProcessingLock(
-      { leaseId: lease.uuid, userEmail: lease.userEmail, intent: "FREEZE" },
-      { leaseStore, eventBridgeClient, tracer, logger },
+    // One conditional write takes the FREEZE lock and sets the status, so a
+    // lock or state conflict leaves the lease untouched and moves no account.
+    const lockPlan = planAssignmentProcessingLock({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      intent: "FREEZE",
+    });
+    const { lock } = await transitionLeaseThenMoveAccount(
+      {
+        transition: {
+          lease,
+          lockOwnerId: lockPlan.lockOwnerId,
+          timeoutSeconds: lockPlan.timeoutSeconds,
+          transition: { type: "FREEZE" },
+        },
+        account,
+        sourceOu: "Active",
+        destinationOu: "Frozen",
+      },
+      { leaseStore, orgsService, logger },
     );
-
-    try {
-      await new Transaction(
-        orgsService.transactionalMoveAccount(account, "Active", "Frozen"),
-        leaseStore.transactionalUpdate({
-          ...lease,
-          status: "Frozen",
-          // A new transition: the marker is written again once it finishes.
-          lifecycleDispatch: null,
-          // `lease` was read before the lock was taken and this is a full-item
-          // put, so the lock must be carried through or the write erases it.
-          resourceLock: assignmentLock.lock,
-        }),
-      ).complete();
-    } catch (error) {
-      // Nothing was dispatched, so give the lock back.
-      await releaseAssignmentProcessingLock(assignmentLock, {
-        leaseStore,
-        logger,
-      });
-      throw error;
-    }
+    const assignmentLock = assignmentProcessingLockFromTransition(
+      lockPlan,
+      lock,
+    );
 
     try {
       await context.organizationsTaggingService.updateStatusTag(
@@ -496,6 +591,7 @@ export class InnovationSandbox {
       leaseId: lease.uuid,
       userEmail: lease.userEmail,
       intent: "FREEZE",
+      expectedStatus: "Frozen",
     });
   }
 
@@ -552,7 +648,44 @@ export class InnovationSandbox {
 
     addCorrelationContext(logger, searchableAccountProperties(account));
 
-    // Clean up stack instance metadata before account cleanup (fire-and-forget)
+    // Take the TERMINATE lock and end the lease in one conditional write
+    // before any side effect; see freezeLease.
+    const leaseTtl = calculateTtlInEpochSeconds(globalConfig.leases.ttl);
+    const lockPlan = planAssignmentProcessingLock({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      intent: "TERMINATE",
+    });
+    const transition: LeaseLifecycleTransitionProps = {
+      lease,
+      lockOwnerId: lockPlan.lockOwnerId,
+      timeoutSeconds: lockPlan.timeoutSeconds,
+      transition: {
+        type: "TERMINATE",
+        expiredStatus,
+        endDate: nowAsIsoDatetimeString(),
+        ttl: leaseTtl,
+      },
+    };
+    // Without autoCleanup the account stays where it is.
+    const { lock } = autoCleanup
+      ? await transitionLeaseThenMoveAccount(
+          {
+            transition,
+            account,
+            sourceOu: account.status,
+            destinationOu: "CleanUp",
+          },
+          { leaseStore, orgsService, logger },
+        )
+      : await leaseStore.applyLifecycleTransition(transition);
+    const assignmentLock = assignmentProcessingLockFromTransition(
+      lockPlan,
+      lock,
+    );
+
+    // Clean up stack instance metadata before account cleanup. Awaited but
+    // best-effort: the call logs and swallows its own failures.
     if (lease.blueprintId) {
       await context.blueprintDeploymentService.deleteStackInstancesMetadata(
         lease.blueprintId,
@@ -562,10 +695,6 @@ export class InnovationSandbox {
     }
 
     if (autoCleanup) {
-      await orgsService
-        .transactionalMoveAccount(account, account.status, "CleanUp")
-        .complete();
-
       try {
         await context.organizationsTaggingService.updateStatusTag(
           account.awsAccountId,
@@ -594,15 +723,6 @@ export class InnovationSandbox {
       return undefined;
     });
 
-    const leaseTtl = calculateTtlInEpochSeconds(globalConfig.leases.ttl);
-    await leaseStore.update({
-      ...lease,
-      status: expiredStatus,
-      endDate: nowAsIsoDatetimeString(),
-      ttl: leaseTtl,
-      // A new transition: the marker is written again once it finishes.
-      lifecycleDispatch: null,
-    });
     await sandboxSpacesUsageStore
       .stampLeaseTtl(lease.uuid, leaseTtl)
       .catch((error: unknown) => {
@@ -615,10 +735,12 @@ export class InnovationSandbox {
         );
       });
 
-    await triggerAssignmentProcessing(
-      { leaseId: lease.uuid, userEmail: lease.userEmail, intent: "TERMINATE" },
-      { leaseStore, eventBridgeClient, tracer, logger },
-    );
+    await publishAssignmentProcessingRequest(assignmentLock, {
+      leaseStore,
+      eventBridgeClient,
+      tracer,
+      logger,
+    });
 
     eventsToSend.push(
       new LeaseTerminatedEvent({
@@ -661,6 +783,7 @@ export class InnovationSandbox {
       leaseId: lease.uuid,
       userEmail: lease.userEmail,
       intent: "TERMINATE",
+      expectedStatus: expiredStatus,
     });
   }
 
@@ -704,34 +827,36 @@ export class InnovationSandbox {
       );
     }
 
-    // Acquire the assignment lock BEFORE mutating the lease. UNFREEZE is
-    // non-critical, so any live lock rejects it; acquiring afterwards let the
-    // lease flip Frozen -> Active while an in-flight FREEZE was still revoking
-    // access, leaving desired assignments with no records behind them.
-    const assignmentLock = await acquireAssignmentProcessingLock(
-      { leaseId: lease.uuid, userEmail: lease.userEmail, intent: "UNFREEZE" },
-      { leaseStore, eventBridgeClient, tracer, logger },
+    // UNFREEZE is non-critical, so any live lock rejects the transition: the
+    // lease cannot flip Frozen -> Active while an in-flight FREEZE is still
+    // revoking access.
+    const lockPlan = planAssignmentProcessingLock({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      intent: "UNFREEZE",
+    });
+    const { lock, lease: unfrozenLease } = await transitionLeaseThenMoveAccount(
+      {
+        transition: {
+          lease,
+          lockOwnerId: lockPlan.lockOwnerId,
+          timeoutSeconds: lockPlan.timeoutSeconds,
+          transition: { type: "UNFREEZE" },
+        },
+        account,
+        sourceOu: "Frozen",
+        destinationOu: "Active",
+      },
+      { leaseStore, orgsService, logger },
     );
-
-    let transactionResult: PutResult<PersistedLease>;
-    try {
-      transactionResult = await new Transaction(
-        leaseStore.transactionalUpdate({
-          ...lease,
-          status: "Active",
-          // See freezeLease.
-          resourceLock: assignmentLock.lock,
-        }),
-        orgsService.transactionalMoveAccount(account, "Frozen", "Active"),
-      ).complete();
-    } catch (error) {
-      // Nothing was dispatched, so give the lock back.
-      await releaseAssignmentProcessingLock(assignmentLock, {
-        leaseStore,
-        logger,
-      });
-      throw error;
-    }
+    const assignmentLock = assignmentProcessingLockFromTransition(
+      lockPlan,
+      lock,
+    );
+    const transactionResult: PutResult<PersistedLease> = {
+      oldItem: lease,
+      newItem: unfrozenLease,
+    };
 
     try {
       await context.organizationsTaggingService.updateStatusTag(
@@ -888,6 +1013,17 @@ export class InnovationSandbox {
 
     InnovationSandbox.assertAssigneeNotM2m(lease, logger);
 
+    // A reset still finishing holds its short lock on the pending lease.
+    // Approving now would copy that lock onto the approved lease.
+    if (
+      lease.resourceLock &&
+      parseDatetime(lease.resourceLock.expiresAt) > now()
+    ) {
+      throw new ResourceLockConflictError(
+        `Lock conflict on lease ${lease.uuid}: another operation is in progress`,
+      );
+    }
+
     // Acquire an available account from the pool and get user info
     const [freeAccount, leaseUser] = await Promise.all([
       InnovationSandbox.acquireAvailableAccount(context),
@@ -923,7 +1059,7 @@ export class InnovationSandbox {
       };
 
       const transactionResult = await new Transaction(
-        leaseStore.transactionalUpdate(approvedLease),
+        leaseStore.transactionalUpdate(approvedLease, lease),
         orgsService.transactionalMoveAccount(
           {
             ...freeAccount,
@@ -994,7 +1130,7 @@ export class InnovationSandbox {
       };
 
       const transactionResult = await new Transaction(
-        leaseStore.transactionalUpdate(approvedLease),
+        leaseStore.transactionalUpdate(approvedLease, lease),
         orgsService.transactionalMoveAccount(
           {
             ...freeAccount,
@@ -1067,33 +1203,13 @@ export class InnovationSandbox {
       throw new IneligibleLeaseOwnerError(lease.userEmail);
     }
 
-    // Set lease to Active and set startDate/expirationDate when user gets access
-    const startDate = nowAsIsoDatetimeString();
-    const updatedLease: PersistedMonitoredLease = {
-      ...lease,
-      status: "Active",
-      startDate,
-      expirationDate: lease.leaseDurationInHours
-        ? parseDatetime(startDate)
-            .plus({ hour: lease.leaseDurationInHours })
-            .toISO()!
-        : undefined,
-    };
-
-    await leaseStore.update(updatedLease, lease);
-    logger.info(
-      `Lease published: status set to Active, start time set for lease (${lease.uuid})`,
-      searchableLeaseProperties(updatedLease),
-    );
-
-    const preApprovalAssignments = updatedLease.desiredAssignments ?? [];
-
-    await triggerAssignmentProcessing(
+    // Enrich before writing anything, so one transition write sets the
+    // PUBLISH lock, the enriched desired set, Active and the dates together,
+    // and only if the lease still matches the one decided from.
+    const desiredAssignments = await enrichDesiredAssignmentsWithOwner(
       {
-        leaseId: lease.uuid,
+        desiredAssignments: lease.desiredAssignments ?? [],
         userEmail: lease.userEmail,
-        intent: "PUBLISH",
-        desiredAssignments: preApprovalAssignments,
         // Reuse the owner validated above instead of resolving it again.
         resolvedOwner: {
           principalId: leaseUser.userId,
@@ -1102,11 +1218,47 @@ export class InnovationSandbox {
           email: leaseUser.email,
         },
       },
+      { principalStore, idcService, logger },
+    );
+    const lockPlan = planAssignmentProcessingLock({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      intent: "PUBLISH",
+    });
+    // startDate/expirationDate are set when the user gets access.
+    const startDate = nowAsIsoDatetimeString();
+    const expirationDate = lease.leaseDurationInHours
+      ? parseDatetime(startDate)
+          .plus({ hour: lease.leaseDurationInHours })
+          .toISO()!
+      : undefined;
+    const { lock, lease: committedLease } =
+      await leaseStore.applyLifecycleTransition({
+        lease,
+        lockOwnerId: lockPlan.lockOwnerId,
+        timeoutSeconds: lockPlan.timeoutSeconds,
+        transition: {
+          type: "PUBLISH",
+          startDate,
+          expirationDate,
+          desiredAssignments,
+        },
+      });
+    const updatedLease = PersistedMonitoredLeaseSchema.parse(committedLease);
+    logger.info(
+      `Lease published: status set to Active, start time set for lease (${lease.uuid})`,
+      searchableLeaseProperties(updatedLease),
+    );
+
+    await publishAssignmentProcessingRequest(
+      assignmentProcessingLockFromTransition(
+        lockPlan,
+        lock,
+        desiredAssignments.length,
+      ),
       {
         leaseStore,
         eventBridgeClient: isbEventBridgeClient,
-        principalStore,
-        idcService,
         tracer,
         logger,
       },
@@ -1206,69 +1358,92 @@ export class InnovationSandbox {
 
     addCorrelationContext(logger, searchableAccountProperties(account));
 
-    // Clean up stack instance metadata before account cleanup (fire-and-forget)
-    if (lease.blueprintId) {
-      await context.blueprintDeploymentService.deleteStackInstancesMetadata(
-        lease.blueprintId,
-        lease.awsAccountId,
-        context.blueprintStore,
-      );
-    }
-
-    // Account must be cleaned before reuse
-    await orgsService
-      .transactionalMoveAccount(account, account.status, "CleanUp")
-      .complete();
-
-    logger.info(
-      `Moved account (${account.awsAccountId}) from ${account.status} OU to CleanUp OU for lease reset`,
-      searchableAccountProperties(account),
-    );
-
-    const updatedLease = await leaseStore.update({
-      ...lease,
-      status: "PendingApproval",
-      awsAccountId: null,
-      approvedBy: null,
-      startDate: undefined,
-      expirationDate: undefined,
-      lastCheckedDate: undefined,
-      totalCostAccrued: 0,
-    });
-
-    logger.info(
-      `Reset lease (${lease.uuid}) to PendingApproval status. Blueprint: ${blueprintName}`,
+    // The guarded lease transition runs first, so a lease that changed since
+    // it was read moves no account and requests no cleanup. Its short lock
+    // preempts nothing and gives the revert a token unique to this reset.
+    // The account must be cleaned before reuse.
+    const resetLockOwnerId = `reset-${randomUUID()}`;
+    const { lease: resetLease } = await transitionLeaseThenMoveAccount(
       {
-        ...searchableLeaseProperties(updatedLease.newItem),
-        logDetailType: "LeaseReset",
-        accountId: account.awsAccountId,
-        blueprintId: lease.blueprintId,
-        blueprintName,
-        reasonForReset: "ProvisioningFailed",
-      } satisfies SubscribableLog,
+        transition: {
+          lease,
+          lockOwnerId: resetLockOwnerId,
+          timeoutSeconds: RESET_LOCK_TIMEOUT_SECONDS,
+          transition: { type: "RESET" },
+        },
+        account,
+        sourceOu: account.status,
+        destinationOu: "CleanUp",
+      },
+      { leaseStore, orgsService, logger },
     );
 
-    // Send events to trigger cleanup and notify about provisioning failure
-    await isbEventBridgeClient.sendIsbEvents(
-      tracer,
-      new CleanAccountRequest({
-        accountId: account.awsAccountId,
-        reason: CleanupReasonSchema.enum.LEASE_RESET,
-      }),
-      new LeaseProvisioningFailedEvent({
-        leaseId: {
+    try {
+      logger.info(
+        `Moved account (${account.awsAccountId}) from ${account.status} OU to CleanUp OU for lease reset`,
+        searchableAccountProperties(account),
+      );
+
+      // Clean up stack instance metadata before account cleanup. Awaited but
+      // best-effort: the call logs and swallows its own failures.
+      if (lease.blueprintId) {
+        await context.blueprintDeploymentService.deleteStackInstancesMetadata(
+          lease.blueprintId,
+          lease.awsAccountId,
+          context.blueprintStore,
+        );
+      }
+
+      logger.info(
+        `Reset lease (${lease.uuid}) to PendingApproval status. Blueprint: ${blueprintName}`,
+        {
+          ...searchableLeaseProperties(resetLease),
+          logDetailType: "LeaseReset",
+          accountId: account.awsAccountId,
+          blueprintId: lease.blueprintId,
+          blueprintName,
+          reasonForReset: "ProvisioningFailed",
+        } satisfies SubscribableLog,
+      );
+
+      // Send events to trigger cleanup and notify about provisioning failure
+      await isbEventBridgeClient.sendIsbEvents(
+        tracer,
+        new CleanAccountRequest({
+          accountId: account.awsAccountId,
+          reason: CleanupReasonSchema.enum.LEASE_RESET,
+        }),
+        new LeaseProvisioningFailedEvent({
+          leaseId: {
+            userEmail: lease.userEmail,
+            uuid: lease.uuid,
+          },
+          accountId: account.awsAccountId,
+          blueprintName,
+        }),
+      );
+    } finally {
+      // The reset lock only fences the transition. Releasing it must not mask
+      // a failure from the post-transition work above.
+      try {
+        await leaseStore.releaseLock({
+          leaseId: lease.uuid,
           userEmail: lease.userEmail,
-          uuid: lease.uuid,
-        },
-        accountId: account.awsAccountId,
-        blueprintName,
-      }),
-    );
+          ownerId: resetLockOwnerId,
+        });
+      } catch (error) {
+        logger.warn("Failed to release the lease reset lock", {
+          ...searchableLeaseProperties(resetLease),
+          lockOwnerId: resetLockOwnerId,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
     logger.info(
       `Lease reset complete for (${lease.uuid}). Manager can retry approval. Account (${account.awsAccountId}) sent for cleanup.`,
       {
-        ...searchableLeaseProperties(updatedLease.newItem),
+        ...searchableLeaseProperties(resetLease),
         ...searchableAccountProperties(account),
         blueprintName,
       },
@@ -1293,12 +1468,15 @@ export class InnovationSandbox {
 
     addCorrelationContext(logger, searchableLeaseProperties(lease));
 
-    await leaseStore.update({
-      ...lease,
-      status: "ApprovalDenied",
-      approvedBy: getUserEmail(denier),
-      ttl: calculateTtlInEpochSeconds(globalConfig.leases.ttl),
-    });
+    await leaseStore.update(
+      {
+        ...lease,
+        status: "ApprovalDenied",
+        approvedBy: getUserEmail(denier),
+        ttl: calculateTtlInEpochSeconds(globalConfig.leases.ttl),
+      },
+      lease,
+    );
 
     logger.info(
       `(${getUserEmail(denier)}) denied lease request for (${lease.userEmail})`,
@@ -1319,6 +1497,10 @@ export class InnovationSandbox {
    * through any additional cleanup steps. The account will be placed into the Exit OU EXACTLY AS IS
    *
    * Any active lease associated with the account will be terminated with a status of "Ejected"
+   *
+   * @throws {ConcurrentDataModificationException} if a lease changed before its termination committed;
+   *   the account is left in place
+   * @throws {ResourceLockConflictError} if a lease lock blocked its termination; the account is left in place
    */
   @logErrors
   public static async ejectAccount(
@@ -1352,12 +1534,21 @@ export class InnovationSandbox {
     await InnovationSandbox.terminateLeasesAssociatedWithAccount(context, {
       awsAccountId: sandboxAccount.awsAccountId,
       reason: "Ejected",
-    }).catch(() =>
+    }).catch((error: unknown) => {
+      // A lease conflict rejects the termination before that lease commits.
+      // Ejecting anyway would remove the account from under the operation
+      // that holds the lease, so the ejection stops here.
+      if (
+        error instanceof ConcurrentDataModificationException ||
+        error instanceof ResourceLockConflictError
+      ) {
+        throw error;
+      }
       logger.error(
         `Error terminating leases associated with account (${sandboxAccount.awsAccountId})`,
         { ...searchableAccountProperties(sandboxAccount) },
-      ),
-    );
+      );
+    });
 
     try {
       await context.organizationsTaggingService.untagAccount(

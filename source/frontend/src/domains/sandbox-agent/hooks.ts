@@ -95,11 +95,11 @@ export function useAgentWebSocket(
   const isDisposedRef = useRef(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectionGenerationRef = useRef(0);
-  const connectionAttemptRef = useRef<symbol>();
+  const connectionAttemptRef = useRef<symbol | undefined>(undefined);
   const connectRef = useRef<() => void>(() => {});
-  const activeTurnIdRef = useRef<string>();
-  const lastMessageRef = useRef<string>();
-  const lastModelIdRef = useRef<string>();
+  const activeTurnIdRef = useRef<string | undefined>(undefined);
+  const lastMessageRef = useRef<string | undefined>(undefined);
+  const lastModelIdRef = useRef<string | undefined>(undefined);
   const [messages, setMessages] = useState<ChatRenderableMessage[]>([]);
   const [isResponding, setIsResponding] = useState(false);
   const [

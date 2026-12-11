@@ -111,6 +111,7 @@ import {
   datetimeAsString,
   now,
 } from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
+import { TransactionFailedAndRolledBack } from "@amzn/innovation-sandbox-commons/utils/transactions.js";
 import {
   BudgetConfigSchema,
   DurationConfigSchema,
@@ -1263,7 +1264,10 @@ describe("Leases Handler", async () => {
       vi.spyOn(DynamoLeaseStore.prototype, "create").mockReturnValue(
         Promise.resolve(storedLease),
       );
-      vi.spyOn(DynamoLeaseStore.prototype, "delete").mockResolvedValue({});
+      vi.spyOn(
+        DynamoLeaseStore.prototype,
+        "deleteUnchangedPendingLease",
+      ).mockResolvedValue(true);
       vi.spyOn(InnovationSandbox, "approveLease").mockImplementation(() => {
         throw new NoAccountsAvailableError();
       });
@@ -1507,6 +1511,10 @@ describe("Leases Handler", async () => {
         }),
       );
 
+      vi.spyOn(
+        DynamoLeaseStore.prototype,
+        "deleteUnchangedPendingLease",
+      ).mockResolvedValue(true);
       vi.spyOn(InnovationSandbox, "approveLease").mockRejectedValue(
         new ConcurrentModificationException({
           message: "mock exception",
@@ -1575,6 +1583,10 @@ describe("Leases Handler", async () => {
         }),
       );
 
+      vi.spyOn(
+        DynamoLeaseStore.prototype,
+        "deleteUnchangedPendingLease",
+      ).mockResolvedValue(true);
       vi.spyOn(InnovationSandbox, "approveLease").mockRejectedValue(
         new TooManyRequestsException({
           message: "mock exception",
@@ -7099,6 +7111,112 @@ describe("Leases Handler", async () => {
   // the published LeaseTerminatedEvent. The tests above stub the facade and
   // only check its call arguments; these verify the event that the downstream
   // email subscriber actually consumes is published with the right reason.type.
+  describe("lifecycle CAS conflicts", () => {
+    const cases = [
+      { route: "freeze", operation: "freezeLease", status: "Active" },
+      { route: "unfreeze", operation: "unfreezeLease", status: "Frozen" },
+      { route: "terminate", operation: "terminateLease", status: "Active" },
+      {
+        route: "review",
+        operation: "approveLease",
+        status: "PendingApproval",
+        body: { action: "Approve" },
+      },
+      {
+        route: "review",
+        operation: "denyLease",
+        status: "PendingApproval",
+        body: { action: "Deny" },
+      },
+    ] as const;
+    const errors = [
+      {
+        name: "a direct lease state conflict",
+        error: () => new ConcurrentDataModificationException("changed"),
+        statusCode: 409,
+      },
+      {
+        name: "a rolled-back guarded lease write",
+        error: () =>
+          new TransactionFailedAndRolledBack("Transaction Failed", {
+            cause: new ConcurrentDataModificationException("changed"),
+          }),
+        statusCode: 409,
+      },
+      {
+        name: "a lease deleted before its guarded write",
+        error: () => new UnknownItem("Lease gone"),
+        statusCode: 404,
+      },
+    ];
+
+    it.each(cases.flatMap((c) => errors.map((e) => ({ ...c, ...e }))))(
+      "$route ($operation) maps $name to $statusCode",
+      async ({ route, operation, status, error, statusCode, ...rest }) => {
+        const lease = generateSchemaData(
+          status === "PendingApproval"
+            ? PersistedPendingLeaseSchema
+            : PersistedMonitoredLeaseSchema,
+          { status },
+        );
+        const leaseId = base64EncodeCompositeKey({
+          uuid: lease.uuid,
+          userEmail: lease.userEmail,
+        });
+        vi.spyOn(DynamoLeaseStore.prototype, "get").mockResolvedValue({
+          result: lease,
+        });
+        vi.spyOn(InnovationSandbox, operation).mockRejectedValue(error());
+
+        const response = await handler(
+          createAPIGatewayProxyEvent({
+            httpMethod: "POST",
+            path: `/leases/${leaseId}/${route}`,
+            headers: { "Content-Type": "application/json" },
+            ...("body" in rest ? { body: JSON.stringify(rest.body) } : {}),
+            isbUser: isbAuthorizedUser.user,
+          }),
+          mockAuthorizedContext(testEnv, mockedGlobalConfig),
+        );
+
+        expect(response.statusCode).toBe(statusCode);
+        // Generic messages: no stored lease state is echoed back.
+        expect(JSON.parse(response.body).data.errors[0].message).toBe(
+          statusCode === 409
+            ? "The lease changed while this request was being processed. Refresh the lease and retry."
+            : "Lease not found.",
+        );
+      },
+    );
+
+    it("maps an approval blocked by a live reset lock to 409", async () => {
+      const lease = generateSchemaData(PersistedPendingLeaseSchema, {});
+      const leaseId = base64EncodeCompositeKey({
+        uuid: lease.uuid,
+        userEmail: lease.userEmail,
+      });
+      vi.spyOn(DynamoLeaseStore.prototype, "get").mockResolvedValue({
+        result: lease,
+      });
+      vi.spyOn(InnovationSandbox, "approveLease").mockRejectedValue(
+        new ResourceLockConflictError("Lock held"),
+      );
+
+      const response = await handler(
+        createAPIGatewayProxyEvent({
+          httpMethod: "POST",
+          path: `/leases/${leaseId}/review`,
+          body: JSON.stringify({ action: "Approve" }),
+          headers: { "Content-Type": "application/json" },
+          isbUser: isbAuthorizedUser.user,
+        }),
+        mockAuthorizedContext(testEnv, mockedGlobalConfig),
+      );
+
+      expect(response.statusCode).toBe(409);
+    });
+  });
+
   describe("POST /leases/{leaseId}/terminate - published event", () => {
     // Earlier tests stub InnovationSandbox.terminateLease and the
     // IsbServices.idcService factory, and the suite's afterEach uses
@@ -7139,9 +7257,10 @@ describe("Leases Handler", async () => {
       vi.spyOn(IdcService.prototype, "getUserFromEmail").mockResolvedValue(
         undefined,
       );
-      vi.spyOn(DynamoLeaseStore.prototype, "acquireLock").mockResolvedValue(
-        MOCK_ACQUIRED_LOCK,
-      );
+      vi.spyOn(
+        DynamoLeaseStore.prototype,
+        "applyLifecycleTransition",
+      ).mockResolvedValue({ lock: MOCK_ACQUIRED_LOCK, lease: {} as any });
       vi.spyOn(DynamoLeaseStore.prototype, "releaseLock").mockResolvedValue(
         undefined,
       );

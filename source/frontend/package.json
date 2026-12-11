@@ -2,7 +2,7 @@
   "name": "@amzn/innovation-sandbox-frontend",
   "description": "Frontend - Innovation Sandbox on AWS (SO0284)",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.4.1",
   "type": "module",
   "scripts": {
     "prepare:api-client": "npm run generate --workspace @amzn/innovation-sandbox-api-model && npm run build --workspace @amzn/innovation-sandbox-api-client",
@@ -20,7 +20,6 @@
     "@amzn/innovation-sandbox-api-client": "file:../api-client",
     "@amzn/innovation-sandbox-shared": "file:../shared",
     "@aws-crypto/sha256-js": "^5.2.0",
-    "@aws-northstar/ui": "^1.4.2",
     "@aws-sdk/protocol-http": "^3.374.0",
     "@aws-sdk/signature-v4": "^3.374.0",
     "@aws-sdk/types": "^3.374.0",
@@ -41,14 +40,14 @@
     "framer-motion": "^11.3.28",
     "front-matter": "^4.0.2",
     "luxon": "^3.5.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-hook-form": "^7.68.0",
     "react-icons": "^5.3.0",
     "react-markdown": "^9.0.3",
     "remark-gfm": "^4.0.1",
     "remark-parse": "11.0.0",
-    "react-router-dom": "^6.30.1",
+    "react-router": "^8.5.3",
     "unified": "11.0.5",
     "react-toastify": "^11.0.2",
     "zod": "^4.1.12"
@@ -60,8 +59,8 @@
     "@testing-library/react": "^16.3.0",
     "@testing-library/user-event": "^14.6.1",
     "@types/luxon": "^3.4.2",
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@typescript-eslint/eslint-plugin": "^8.15.0",
     "@typescript-eslint/parser": "^8.15.0",
     "@vitejs/plugin-react": "^4.4.1",
@@ -80,10 +79,6 @@
     "stylelint-config-standard-scss": "^13.1.0",
     "typescript": "^5.5.4",
     "vite": "^7.3.5"
-  },
-  "overrides": {
-    "@tanstack/react-query": "^5.74.4",
-    "uuid": "^11.1.1"
   },
   "license": "Apache-2.0"
 }

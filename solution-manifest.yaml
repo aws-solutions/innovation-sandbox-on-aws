@@ -1,6 +1,6 @@
 id: SO0284
 name: innovation-sandbox-on-aws
-version: v1.4.0
+version: v1.4.1
 cloudformation_templates:
   - template: InnovationSandbox-AccountPool.template
     main_template: true
@@ -10,6 +10,7 @@ cloudformation_templates:
   - template: InnovationSandbox-M2mClient.template
 build_environment:
   build_image: aws/codebuild/standard:7.0
+prebuilt_container_images: true
 container_images:
   - innovation-sandbox-on-aws-account-cleaner
   - innovation-sandbox-on-aws-sandbox-agent-runtime

@@ -9,7 +9,10 @@ import { AccountId } from "@amzn/innovation-sandbox-frontend/components/AccountI
 import { BlueprintName } from "@amzn/innovation-sandbox-frontend/components/BlueprintName";
 import { BudgetProgressBar } from "@amzn/innovation-sandbox-frontend/components/BudgetProgressBar";
 import { DurationStatus } from "@amzn/innovation-sandbox-frontend/components/DurationStatus";
-import { FilterableColumnDefinition } from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
+import {
+  FilterableColumnDefinition,
+  withFilteringDefaults,
+} from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
 import { LeaseName } from "@amzn/innovation-sandbox-frontend/components/LeaseName";
 import { LeaseTemplateName } from "@amzn/innovation-sandbox-frontend/components/LeaseTemplateName";
 import { LeaseAccessCell } from "@amzn/innovation-sandbox-frontend/domains/leases/components/LeaseAccessCell";
@@ -190,69 +193,31 @@ export function getLeaseColumnDefinitions(
 
 // ─── Property Filter Definitions ───────────────────────────────────────────────
 
-const BASE_FILTERING_PROPERTIES: PropertyFilterProps.FilteringProperty[] = [
-  {
-    key: "name",
-    propertyLabel: "Lease Name",
-    groupValuesLabel: "Lease Name values",
-    operators: ["=", "!=", ":", "!:"],
-  },
-  {
-    key: "uuid",
-    propertyLabel: "UUID",
-    groupValuesLabel: "UUID values",
-    operators: ["=", "!=", ":", "!:"],
-  },
-  {
-    key: "userEmail",
-    propertyLabel: "Owner",
-    groupValuesLabel: "Owner values",
-    operators: ["=", "!=", ":", "!:"],
-  },
-  {
-    key: "status",
-    propertyLabel: "Status",
-    groupValuesLabel: "Status values",
-    operators: ["=", "!="],
-  },
-  {
-    key: "originalLeaseTemplateName",
-    propertyLabel: "Lease Template",
-    groupValuesLabel: "Lease Template values",
-    operators: ["=", "!=", ":", "!:"],
-  },
+const BASE_FILTERING_PROPERTIES = withFilteringDefaults([
+  { key: "name", propertyLabel: "Lease Name" },
+  { key: "uuid", propertyLabel: "UUID" },
+  { key: "userEmail", propertyLabel: "Owner" },
+  { key: "status", propertyLabel: "Status", operators: ["=", "!="] },
+  { key: "originalLeaseTemplateName", propertyLabel: "Lease Template" },
   {
     key: "awsAccountId",
     propertyLabel: "AWS Account",
     groupValuesLabel: "Account values",
-    operators: ["=", "!=", ":", "!:"],
   },
-  {
-    key: "createdBy",
-    propertyLabel: "Created By",
-    groupValuesLabel: "Created By values",
-    operators: ["=", "!=", ":", "!:"],
-  },
-  {
-    key: "costReportGroup",
-    propertyLabel: "Cost Report Group",
-    groupValuesLabel: "Cost Report Group values",
-    operators: ["=", "!=", ":", "!:"],
-  },
-];
+  { key: "createdBy", propertyLabel: "Created By" },
+  { key: "costReportGroup", propertyLabel: "Cost Report Group" },
+]);
 
 export function getLeaseFilteringProperties(): PropertyFilterProps.FilteringProperty[] {
   return [
     ...BASE_FILTERING_PROPERTIES,
-    {
-      key: "accessType",
-      propertyLabel: "Access Type",
-      groupValuesLabel: "Access Type values",
-      operators: [
-        "=",
-        "!=",
-      ] as PropertyFilterProps.FilteringProperty["operators"],
-    },
+    ...withFilteringDefaults([
+      {
+        key: "accessType",
+        propertyLabel: "Access Type",
+        operators: ["=", "!="],
+      },
+    ]),
   ];
 }
 

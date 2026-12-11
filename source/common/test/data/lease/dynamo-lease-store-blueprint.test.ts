@@ -99,7 +99,7 @@ describe("DynamoLeaseStore - blueprintId transformation", () => {
 
       mockDynamoClient.on(PutCommand).resolves({ Attributes: {} });
 
-      await store.update(lease);
+      await store.update(lease, lease);
 
       // Verify fields were removed
       const putCalls = mockDynamoClient.commandCalls(PutCommand);
@@ -121,7 +121,7 @@ describe("DynamoLeaseStore - blueprintId transformation", () => {
 
       mockDynamoClient.on(PutCommand).resolves({ Attributes: {} });
 
-      await store.update(lease);
+      await store.update(lease, lease);
 
       // Verify fields were preserved
       const putCalls = mockDynamoClient.commandCalls(PutCommand);

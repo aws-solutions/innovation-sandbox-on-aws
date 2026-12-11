@@ -8,7 +8,7 @@ import {
   SpaceBetween,
   StatusIndicator,
 } from "@cloudscape-design/components";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 import styles from "@amzn/innovation-sandbox-frontend/components/AccountsSummary/styles.module.scss";
 import Animate from "@amzn/innovation-sandbox-frontend/components/Animate";

@@ -250,6 +250,15 @@ export interface AssignmentProcessingLock {
   releaseLockOnEventFailure: boolean;
 }
 
+/**
+ * The lock owner, timeout and dispatch settings for an assignment processing
+ * operation whose lock a lifecycle transition takes.
+ */
+export type AssignmentProcessingLockPlan = Omit<
+  AssignmentProcessingLock,
+  "lock" | "desiredCount"
+> & { timeoutSeconds: number };
+
 export class MaxAssignmentsExceededError extends Error {
   constructor(message: string) {
     super(message);

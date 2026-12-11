@@ -12,7 +12,7 @@ import {
   Table,
 } from "@cloudscape-design/components";
 import { useEffect } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
@@ -41,11 +41,15 @@ export const ViewBlueprint = () => {
   const query = useGetBlueprintById(blueprintId);
   const { data, isLoading, isError, error, refetch } = query;
 
+  // Not `query`: useQuery returns a new object every render, so setting the
+  // breadcrumb on each one re-renders this page in an endless loop.
   useEffect(() => {
-    const breadcrumbs = generateBreadcrumb(query);
-    setBreadcrumb(breadcrumbs);
+    setBreadcrumb(generateBreadcrumb(query));
+  }, [data, isLoading, isError, setBreadcrumb]);
+
+  useEffect(() => {
     setTools(<Markdown file="blueprint-details" />);
-  }, [query, setBreadcrumb, setTools]);
+  }, [setTools]);
 
   if (isLoading) {
     return (

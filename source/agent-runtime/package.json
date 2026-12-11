@@ -1,7 +1,7 @@
 {
   "name": "@amzn/innovation-sandbox-agent-runtime",
   "description": "AgentCore Runtime - Innovation Sandbox on AWS (SO0284)",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "scripts": {
     "build": "tsc --incremental --noEmit",
     "bundle": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --packages=external --alias:@amzn/innovation-sandbox-agent-runtime=./src --alias:@amzn/innovation-sandbox-commons=../common --alias:@amzn/innovation-sandbox-shared=../shared --banner:js=\"import{createRequire as __isbCreateRequire}from'node:module';const require=__isbCreateRequire(import.meta.url);\" --outfile=dist/main.mjs",

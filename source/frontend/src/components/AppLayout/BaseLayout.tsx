@@ -10,7 +10,7 @@ import {
 } from "@cloudscape-design/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { ReactNode, useCallback, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router";
 
 import logo from "@amzn/innovation-sandbox-frontend/assets/images/logo.png";
 import { useAppContext } from "@amzn/innovation-sandbox-frontend/components/AppContext/context";

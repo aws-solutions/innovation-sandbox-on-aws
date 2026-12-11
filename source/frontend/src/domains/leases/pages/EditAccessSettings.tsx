@@ -10,7 +10,7 @@ import {
 import { zodResolver } from "@hookform/resolvers/zod";
 import { type ReactNode, useEffect, useRef } from "react";
 import { FormProvider, useForm } from "react-hook-form";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
@@ -158,7 +158,7 @@ export const EditAccessSettings = () => {
     reset,
     formState: { dirtyFields, isDirty, isValid },
   } = methods;
-  const initializedLeaseId = useRef<string>();
+  const initializedLeaseId = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!lease) {

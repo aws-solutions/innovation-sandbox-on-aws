@@ -5,7 +5,7 @@ import createWrapper from "@cloudscape-design/components/test-utils/dom";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Settings } from "luxon";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import {
   afterAll,
   afterEach,

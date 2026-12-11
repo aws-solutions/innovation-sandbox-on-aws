@@ -10,7 +10,7 @@ import {
   Tabs,
 } from "@cloudscape-design/components";
 import { useEffect, useMemo } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
@@ -27,6 +27,7 @@ import {
 import { useBulkLeaseActions } from "@amzn/innovation-sandbox-frontend/domains/leases/components/useBulkLeaseActions";
 import {
   enrichLeasesWithName,
+  getLeaseDisplayName,
   isLeaseOwner,
 } from "@amzn/innovation-sandbox-frontend/domains/leases/helpers";
 import {
@@ -351,6 +352,7 @@ const LeaseTabContent = ({
       loading={isFetching}
       loadingText={`Loading ${title.toLowerCase()}...`}
       trackBy="leaseId"
+      getItemLabel={getLeaseDisplayName}
       selectionType={selectionType}
       selectedItems={selectedItems}
       onSelectionChange={onSelectionChange}

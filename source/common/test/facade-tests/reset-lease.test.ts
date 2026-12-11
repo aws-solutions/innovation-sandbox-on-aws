@@ -1,10 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  PersistedMonitoredLease,
-  PersistedMonitoredLeaseSchema,
-} from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
+import { ConcurrentDataModificationException } from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { PersistedMonitoredLeaseSchema } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
 import {
   PersistedSandboxAccount,
   PersistedSandboxAccountSchema,
@@ -92,11 +90,28 @@ describe("InnovationSandbox.resetLease()", () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        uuid: lease.uuid,
-        status: "PendingApproval",
-      }),
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith({
+      lease,
+      lockOwnerId: expect.stringMatching(/^reset-/),
+      timeoutSeconds: 120,
+      transition: { type: "RESET" },
+    });
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    // Its short lock is released only after the reset events are sent.
+    const [{ lockOwnerId }] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(mockContext.leaseStore.releaseLock).toHaveBeenCalledWith({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      ownerId: lockOwnerId,
+    });
+    expect(
+      mockContext.leaseStore.releaseLock.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      mockContext.isbEventBridgeClient.sendIsbEvents.mock
+        .invocationCallOrder[0]!,
     );
   });
 
@@ -126,6 +141,64 @@ describe("InnovationSandbox.resetLease()", () => {
           blueprintName,
         },
       }),
+    );
+  });
+
+  test("releases the reset lock when event publication fails", async () => {
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Provisioning",
+      awsAccountId: mockAccount.awsAccountId,
+    });
+    const eventError = new Error("Event publication failed");
+    mockContext.isbEventBridgeClient.sendIsbEvents.mockRejectedValueOnce(
+      eventError,
+    );
+
+    await expect(
+      InnovationSandbox.resetLease(
+        { lease, blueprintName: "TestBlueprint" },
+        mockContext,
+      ),
+    ).rejects.toBe(eventError);
+
+    const [{ lockOwnerId }] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(mockContext.leaseStore.releaseLock).toHaveBeenCalledWith({
+      leaseId: lease.uuid,
+      userEmail: lease.userEmail,
+      ownerId: lockOwnerId,
+    });
+    expect(
+      mockContext.leaseStore.releaseLock.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(
+      mockContext.isbEventBridgeClient.sendIsbEvents.mock
+        .invocationCallOrder[0]!,
+    );
+  });
+
+  test("preserves the event error when reset lock release also fails", async () => {
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Provisioning",
+      awsAccountId: mockAccount.awsAccountId,
+    });
+    const eventError = new Error("Event publication failed");
+    mockContext.isbEventBridgeClient.sendIsbEvents.mockRejectedValueOnce(
+      eventError,
+    );
+    mockContext.leaseStore.releaseLock.mockRejectedValueOnce(
+      new Error("DynamoDB unavailable"),
+    );
+
+    await expect(
+      InnovationSandbox.resetLease(
+        { lease, blueprintName: "TestBlueprint" },
+        mockContext,
+      ),
+    ).rejects.toBe(eventError);
+
+    expect(mockContext.logger.warn).toHaveBeenCalledWith(
+      "Failed to release the lease reset lock",
+      expect.objectContaining({ errorMessage: "DynamoDB unavailable" }),
     );
   });
 
@@ -186,33 +259,55 @@ describe("InnovationSandbox.resetLease()", () => {
     ).rejects.toThrow("Unable to retrieve SandboxAccount information");
   });
 
-  test("should convert MonitoredLease to PendingLease correctly", async () => {
+  test("has no OU, metadata or event side effect when the lease changed before the reset", async () => {
     const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
       status: "Provisioning",
       awsAccountId: mockAccount.awsAccountId,
-      approvedBy: "manager@example.com",
-      startDate: "2024-01-01T00:00:00.000Z",
-      totalCostAccrued: 100,
+      blueprintId: "650e8400-e29b-41d4-a716-446655440001",
     });
-
-    await InnovationSandbox.resetLease(
-      { lease, blueprintName: "TestBlueprint" },
-      mockContext,
+    mockContext.leaseStore.applyLifecycleTransition.mockRejectedValue(
+      new ConcurrentDataModificationException("assignments changed"),
     );
 
-    const updateCall = mockContext.leaseStore.update.mock
-      .calls[0]?.[0] as PersistedMonitoredLease;
+    await expect(
+      InnovationSandbox.resetLease(
+        { lease, blueprintName: "TestBlueprint" },
+        mockContext,
+      ),
+    ).rejects.toThrow(ConcurrentDataModificationException);
 
-    // Verify updateCall exists
-    expect(updateCall).toBeDefined();
+    expect(mockContext.orgsService.moveAccount).not.toHaveBeenCalled();
+    expect(
+      mockContext.blueprintDeploymentService.deleteStackInstancesMetadata,
+    ).not.toHaveBeenCalled();
+    expect(
+      mockContext.isbEventBridgeClient.sendIsbEvents,
+    ).not.toHaveBeenCalled();
+  });
 
-    // Should have MonitoredLease-specific fields cleared (null/undefined)
-    expect(updateCall.approvedBy).toBeNull();
-    expect(updateCall.startDate).toBeUndefined();
-    expect(updateCall.awsAccountId).toBeNull();
+  test("reverts the reset and sends nothing when the OU move fails", async () => {
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Provisioning",
+      awsAccountId: mockAccount.awsAccountId,
+    });
+    mockContext.orgsService.moveAccount.mockRejectedValue(
+      new Error("OU move failed"),
+    );
 
-    // Should have PendingLease fields
-    expect(updateCall).toHaveProperty("status", "PendingApproval");
-    expect(updateCall).toHaveProperty("uuid", lease.uuid);
+    await expect(
+      InnovationSandbox.resetLease(
+        { lease, blueprintName: "TestBlueprint" },
+        mockContext,
+      ),
+    ).rejects.toThrow("OU move failed");
+
+    const [applied] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(
+      mockContext.leaseStore.revertLifecycleTransition,
+    ).toHaveBeenCalledWith(applied);
+    expect(
+      mockContext.isbEventBridgeClient.sendIsbEvents,
+    ).not.toHaveBeenCalled();
   });
 });

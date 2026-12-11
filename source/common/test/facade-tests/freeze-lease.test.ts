@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ResourceLockConflictError } from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { DynamoLeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/dynamo-lease-store.js";
 import {
+  LeaseSchemaVersion,
   PersistedExpiredLeaseSchema,
   PersistedMonitoredLease,
   PersistedMonitoredLeaseSchema,
@@ -15,13 +17,17 @@ import {
   InnovationSandbox,
 } from "@amzn/innovation-sandbox-commons/innovation-sandbox.js";
 import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
+import { mockGlobalConfig } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
 import {
   mockedAccountStore,
+  mockedBlueprintDeploymentService,
+  mockedBlueprintStore,
   mockedIdcService,
   mockedIsbEventBridge,
   mockedLeaseStore,
   mockedOrganizationsTaggingService,
   mockedOrgsService,
+  mockedSandboxSpacesUsageStore,
 } from "@amzn/innovation-sandbox-commons/test/mocking/common-mocks.js";
 import { createMockOf } from "@amzn/innovation-sandbox-commons/test/mocking/mock-utils.js";
 import {
@@ -30,6 +36,14 @@ import {
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  DynamoDBDocumentClient,
+  UpdateCommand,
+  type UpdateCommandInput,
+} from "@aws-sdk/lib-dynamodb";
+import { marshall } from "@aws-sdk/util-dynamodb";
+import { mockClient } from "aws-sdk-client-mock";
 import { DateTime } from "luxon";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -104,7 +118,7 @@ describe("InnovationSandbox.freezeLease()", async () => {
     // Regression: the lock used to be acquired AFTER the status/OU transaction,
     // so a conflict reported failure to the caller while the lease had already
     // flipped to Frozen.
-    mockContext.leaseStore.acquireLock.mockRejectedValue(
+    mockContext.leaseStore.applyLifecycleTransition.mockRejectedValue(
       new ResourceLockConflictError("Lock held by another operation"),
     );
 
@@ -127,19 +141,7 @@ describe("InnovationSandbox.freezeLease()", async () => {
     expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
   });
 
-  test("carries the acquired lock onto the status write so the put cannot erase it", async () => {
-    // Regression: update()/transactionalUpdate() are a full-item PutCommand
-    // built from the lease read BEFORE the lock was taken. Without carrying the
-    // lock through, the status write wiped resourceLock and the lease became
-    // immediately unfreezable while the freeze was still processing.
-    const acquiredLock = {
-      ownerId: "freeze-abc",
-      acquiredAt: "2024-12-20T08:45:00.000Z",
-      expiresAt: "2024-12-20T09:00:00.000Z",
-      meta: { intent: "FREEZE" as const },
-    };
-    mockContext.leaseStore.acquireLock.mockResolvedValue(acquiredLock);
-
+  test("takes the FREEZE lock and sets the status in one guarded transition", async () => {
     await InnovationSandbox.freezeLease(
       {
         lease: mockLease,
@@ -148,20 +150,29 @@ describe("InnovationSandbox.freezeLease()", async () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "Frozen",
-        resourceLock: acquiredLock,
-      }),
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith({
+      lease: mockLease,
+      lockOwnerId: expect.stringMatching(/^freeze-/),
+      timeoutSeconds: 900,
+      transition: { type: "FREEZE" },
+    });
+    expect(mockContext.leaseStore.update).not.toHaveBeenCalled();
+    expect(mockContext.leaseStore.acquireLock).not.toHaveBeenCalled();
+    // The lease write runs before the OU move.
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition.mock
+        .invocationCallOrder[0],
+    ).toBeLessThan(
+      mockContext.orgsService.moveAccount.mock.invocationCallOrder[0]!,
     );
   });
 
-  test("releases the lock when the status transition fails", async () => {
+  test("reverts the transition when the OU move fails", async () => {
     mockContext.orgsService.moveAccount.mockRejectedValue(
       new Error("OU move failed"),
     );
-    mockContext.leaseStore.releaseLock.mockResolvedValue(undefined);
-
     await expect(
       InnovationSandbox.freezeLease(
         {
@@ -171,14 +182,15 @@ describe("InnovationSandbox.freezeLease()", async () => {
         mockContext,
       ),
     ).rejects.toThrow("OU move failed");
-
-    expect(mockContext.leaseStore.releaseLock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        leaseId: mockLease.uuid,
-        userEmail: mockLease.userEmail,
-      }),
-    );
+    const [applied] =
+      mockContext.leaseStore.applyLifecycleTransition.mock.calls[0]!;
+    expect(
+      mockContext.leaseStore.revertLifecycleTransition,
+    ).toHaveBeenCalledWith(applied);
     expect(mockContext.eventBridgeClient.sendIsbEvent).not.toHaveBeenCalled();
+    expect(
+      mockContext.leaseStore.recordLifecycleDispatch,
+    ).not.toHaveBeenCalled();
   });
 
   test("Happy Path - Lease Frozen", async () => {
@@ -193,10 +205,12 @@ describe("InnovationSandbox.freezeLease()", async () => {
       mockContext,
     );
 
-    expect(mockContext.leaseStore.acquireLock).toHaveBeenCalledWith(
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
       expect.objectContaining({
-        leaseId: mockLease.uuid,
-        meta: { intent: "FREEZE" },
+        lease: mockLease,
+        transition: { type: "FREEZE" },
       }),
     );
 
@@ -219,17 +233,18 @@ describe("InnovationSandbox.freezeLease()", async () => {
       "Frozen",
     );
 
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-      ...mockLease,
-      status: "Frozen",
-      lifecycleDispatch: null,
-    });
-    // Recorded last, after the LeaseFrozen event.
+    expect(
+      mockContext.leaseStore.applyLifecycleTransition,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ transition: { type: "FREEZE" } }),
+    );
+    // Recorded last, after the LeaseFrozen event, and only while still Frozen.
     expect(mockContext.leaseStore.recordLifecycleDispatch).toHaveBeenCalledWith(
       {
         leaseId: mockLease.uuid,
         userEmail: mockLease.userEmail,
         intent: "FREEZE",
+        expectedStatus: "Frozen",
       },
     );
     expect(
@@ -292,11 +307,11 @@ describe("InnovationSandbox.freezeLease()", async () => {
         "Active",
         "Frozen",
       );
-      expect(mockContext.leaseStore.update).toHaveBeenCalledWith({
-        ...mockLease,
-        status: "Frozen",
-        lifecycleDispatch: null,
-      });
+      expect(
+        mockContext.leaseStore.applyLifecycleTransition,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ transition: { type: "FREEZE" } }),
+      );
       const frozen = mockContext.eventBridgeClient.sendIsbEvent.mock.calls
         .map(([, event]) => event)
         .filter((event) => event instanceof LeaseFrozenEvent);
@@ -322,8 +337,10 @@ describe("InnovationSandbox.freezeLease()", async () => {
       expiresAt: "2024-12-20T09:00:00.000Z",
       meta: { intent: "FREEZE" as const },
     };
-    mockContext.leaseStore.acquireLock.mockResolvedValue(acquiredLock);
-
+    mockContext.leaseStore.applyLifecycleTransition.mockResolvedValue({
+      lock: acquiredLock,
+      lease: { ...mockLease, status: "Frozen", resourceLock: acquiredLock },
+    });
     // The first sendIsbEvent call is the AssignmentRequested publish (inside
     // publishAssignmentProcessingRequest); make it fail.
     mockContext.eventBridgeClient.sendIsbEvent.mockRejectedValue(
@@ -345,13 +362,15 @@ describe("InnovationSandbox.freezeLease()", async () => {
     // the orphan and retry.
     expect(mockContext.leaseStore.releaseLock).not.toHaveBeenCalled();
 
-    // The transaction DID commit (status write + OU move happened before publish)
-    expect(mockContext.leaseStore.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "Frozen",
-        resourceLock: acquiredLock,
-      }),
+    // The transition DID commit (status write + OU move happened before publish)
+    expect(mockContext.orgsService.moveAccount).toHaveBeenCalledWith(
+      mockLeaseAccount,
+      "Active",
+      "Frozen",
     );
+    expect(
+      mockContext.leaseStore.revertLifecycleTransition,
+    ).not.toHaveBeenCalled();
   });
 
   test("Fails when attempting to freeze a lease that is not active", async () => {
@@ -422,5 +441,132 @@ describe("InnovationSandbox.freezeLease()", async () => {
 
     // Lifecycle continues — event still emitted.
     expect(mockContext.eventBridgeClient.sendIsbEvent).toHaveBeenCalled();
+  });
+});
+
+describe("InnovationSandbox.freezeLease() preempted by a termination", () => {
+  const mockDynamoClient = mockClient(DynamoDBDocumentClient);
+
+  /**
+   * One stored lease row behind a real DynamoLeaseStore. Updates apply their
+   * SET/REMOVE expression; the only condition evaluated is the dispatch
+   * marker's status fence, which is what this interleaving exercises.
+   */
+  function stubLeaseRow(initial: PersistedMonitoredLease) {
+    const row = structuredClone(initial) as Record<string, any>;
+    mockDynamoClient
+      .on(UpdateCommand)
+      .callsFake(async (input: UpdateCommandInput) => {
+        const names = input.ExpressionAttributeNames ?? {};
+        const values = input.ExpressionAttributeValues ?? {};
+        const expectedStatus = values[":expectedStatus"];
+        if (expectedStatus !== undefined && row.status !== expectedStatus) {
+          throw new ConditionalCheckFailedException({
+            $metadata: {},
+            message: "The conditional request failed",
+            Item: marshall(row, { removeUndefinedValues: true }),
+          });
+        }
+        const resolve = (path: string) =>
+          path.split(".").map((segment) => names[segment] ?? segment);
+        const [setPart, removePart] = input
+          .UpdateExpression!.replace(/^SET /, "")
+          .split(" REMOVE ");
+        for (const clause of setPart!.split(", ")) {
+          const [path, placeholder] = clause.split(" = ") as [string, string];
+          const segments = resolve(path);
+          const leaf = segments.pop()!;
+          const target = segments.reduce((obj, segment) => obj[segment], row);
+          target[leaf] = values[placeholder];
+        }
+        for (const path of removePart?.split(", ") ?? []) {
+          delete row[resolve(path)[0]!];
+        }
+        return { Attributes: structuredClone(row) };
+      });
+    return row;
+  }
+
+  beforeEach(() => {
+    mockDynamoClient.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(currentDateTime.toJSDate());
+  });
+
+  afterEach(() => {
+    vi.resetAllMocks();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  test("a freeze finishing after a termination cannot overwrite its terminal status or marker", async () => {
+    const account = generateSchemaData(PersistedSandboxAccountSchema, {
+      status: "Active",
+    });
+    const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Active",
+      awsAccountId: account.awsAccountId,
+      blueprintId: null,
+      resourceLock: undefined,
+      lifecycleDispatch: undefined,
+      meta: {
+        schemaVersion: LeaseSchemaVersion,
+        createdTime: "2024-12-20T08:00:00.000Z",
+        lastEditTime: "2024-12-20T08:00:00.000Z",
+      },
+    });
+    const row = stubLeaseRow(lease);
+    const context = {
+      leaseStore: new DynamoLeaseStore({
+        client: mockDynamoClient as unknown as DynamoDBDocumentClient,
+        leaseTableName: "test-lease-table",
+      }),
+      sandboxAccountStore: mockedAccountStore(),
+      idcService: mockedIdcService(),
+      orgsService: mockedOrgsService(),
+      organizationsTaggingService: mockedOrganizationsTaggingService(),
+      eventBridgeClient: mockedIsbEventBridge(),
+      blueprintStore: mockedBlueprintStore(),
+      blueprintDeploymentService: mockedBlueprintDeploymentService(),
+      sandboxSpacesUsageStore: mockedSandboxSpacesUsageStore(),
+      globalConfig: mockGlobalConfig(),
+      logger: createMockOf(Logger),
+      tracer: new Tracer(),
+    };
+    context.sandboxAccountStore.get.mockResolvedValue({ result: account });
+    // The termination runs to completion while the freeze is publishing its
+    // final event, after the freeze transition committed.
+    context.eventBridgeClient.sendIsbEvent.mockImplementation(
+      async (_tracer, event) => {
+        if (event instanceof LeaseFrozenEvent) {
+          await InnovationSandbox.terminateLease(
+            {
+              lease: PersistedMonitoredLeaseSchema.parse(structuredClone(row)),
+              expiredStatus: "ManuallyTerminated",
+            },
+            context,
+          );
+        }
+      },
+    );
+
+    await InnovationSandbox.freezeLease(
+      { lease, reason: { type: "ManuallyFrozen", comment: "test" } },
+      context,
+    );
+
+    expect(row.status).toBe("ManuallyTerminated");
+    expect(row.lifecycleDispatch).toEqual({
+      intent: "TERMINATE",
+      dispatchedAt: currentDateTime.toISO(),
+    });
+    expect(row.resourceLock.meta).toEqual({ intent: "TERMINATE" });
+    // The freeze's own marker write was attempted and fenced off.
+    const markerWrites = mockDynamoClient
+      .commandCalls(UpdateCommand)
+      .map(({ args }) => args[0].input.ExpressionAttributeValues ?? {})
+      .filter((values) => ":lifecycleDispatch" in values)
+      .map((values) => values[":lifecycleDispatch"].intent);
+    expect(markerWrites).toEqual(["TERMINATE", "FREEZE"]);
   });
 });

@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { showErrorToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
@@ -2035,7 +2035,7 @@ describe("AssignmentsTab", () => {
     );
 
     const Wrapper = createQueryClientWrapper();
-    const { MemoryRouter } = await import("react-router-dom");
+    const { MemoryRouter } = await import("react-router");
     render(
       <MemoryRouter>
         <Wrapper>

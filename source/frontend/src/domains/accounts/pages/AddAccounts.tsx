@@ -1,18 +1,17 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Table } from "@aws-northstar/ui";
-import {
-  Alert,
-  Button,
-  Header,
-  SpaceBetween,
-} from "@cloudscape-design/components";
+import { Alert, Button, Header } from "@cloudscape-design/components";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { useAppLayoutContext } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
 import { ContentLayout } from "@amzn/innovation-sandbox-frontend/components/ContentLayout";
+import {
+  FilterableColumnDefinition,
+  FilterableTable,
+  withFilteringDefaults,
+} from "@amzn/innovation-sandbox-frontend/components/FilterableTable";
 import { InfoLink } from "@amzn/innovation-sandbox-frontend/components/InfoLink";
 import { Markdown } from "@amzn/innovation-sandbox-frontend/components/Markdown";
 import { BatchActionReview } from "@amzn/innovation-sandbox-frontend/components/MultiSelectTableActionReview";
@@ -27,6 +26,12 @@ import {
 import { UnregisteredAccountView } from "@amzn/innovation-sandbox-frontend/domains/accounts/model";
 import { useBreadcrumb } from "@amzn/innovation-sandbox-frontend/hooks/useBreadcrumb";
 import { useModal } from "@amzn/innovation-sandbox-frontend/hooks/useModal";
+
+const FILTERING_PROPERTIES = withFilteringDefaults([
+  { key: "Id", propertyLabel: "AWS Account ID" },
+  { key: "Email", propertyLabel: "Email" },
+  { key: "Name", propertyLabel: "Name" },
+]);
 
 export const AddAccounts = () => {
   const { setTools } = useAppLayoutContext();
@@ -106,23 +111,24 @@ export const AddAccounts = () => {
       size: "max",
     });
 
-  const columnDefinitions = [
-    {
-      cell: (account: UnregisteredAccountView) => account.Id,
-      header: "AWS Account ID",
-      id: "Id",
-    },
-    {
-      cell: (account: UnregisteredAccountView) => account.Email,
-      header: "Email",
-      id: "Email",
-    },
-    {
-      cell: (account: UnregisteredAccountView) => account.Name,
-      header: "Name",
-      id: "Name",
-    },
-  ];
+  const columnDefinitions: FilterableColumnDefinition<UnregisteredAccountView>[] =
+    [
+      {
+        cell: (account: UnregisteredAccountView) => account.Id,
+        header: "AWS Account ID",
+        id: "Id",
+      },
+      {
+        cell: (account: UnregisteredAccountView) => account.Email,
+        header: "Email",
+        id: "Email",
+      },
+      {
+        cell: (account: UnregisteredAccountView) => account.Name,
+        header: "Name",
+        id: "Name",
+      },
+    ];
 
   return (
     <ContentLayout
@@ -137,35 +143,32 @@ export const AddAccounts = () => {
         </Header>
       }
     >
-      <Table
-        header="Unregistered Accounts"
-        actions={
-          <SpaceBetween direction="horizontal" size="xs">
-            <Button
-              iconName="refresh"
-              onClick={() => refetch()}
-              disabled={getUnregisteredAccountsIsLoading}
-            />
-            <Button
-              variant="primary"
-              onClick={showRegisterModal}
-              disabled={selectedAccounts.length === 0}
-            >
-              Register
-            </Button>
-          </SpaceBetween>
-        }
+      <FilterableTable<UnregisteredAccountView>
+        title="Unregistered Accounts"
         trackBy="Id"
         columnDefinitions={columnDefinitions}
+        filteringProperties={FILTERING_PROPERTIES}
         items={unregisteredAccounts ?? []}
         loading={getUnregisteredAccountsIsFetching}
+        loadingText="Loading unregistered accounts..."
         selectionType="multi"
-        selectedItems={selectedAccounts}
-        onSelectionChange={({ detail }) =>
-          setSelectedAccounts(detail.selectedItems)
-        }
-        stripedRows
+        pageScopedSelection
+        getItemLabel={(account) => account.Id}
         enableKeyboardNavigation
+        selectedItems={selectedAccounts}
+        onSelectionChange={setSelectedAccounts}
+        onRefresh={() => refetch()}
+        refreshAriaLabel="Refresh unregistered accounts"
+        refreshDisabled={getUnregisteredAccountsIsLoading}
+        headerActions={
+          <Button
+            variant="primary"
+            onClick={showRegisterModal}
+            disabled={selectedAccounts.length === 0}
+          >
+            Register
+          </Button>
+        }
       />
     </ContentLayout>
   );

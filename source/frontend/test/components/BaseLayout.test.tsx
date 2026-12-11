@@ -3,7 +3,7 @@
 
 import { screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { BrowserRouter as Router } from "react-router-dom";
+import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import {

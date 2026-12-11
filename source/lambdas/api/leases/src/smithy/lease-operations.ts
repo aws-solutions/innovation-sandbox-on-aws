@@ -112,6 +112,7 @@ import {
   nowAsIsoDatetimeString,
   parseDatetime,
 } from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
+import { TransactionFailedAndRolledBack } from "@amzn/innovation-sandbox-commons/utils/transactions.js";
 import { enumErrorMap } from "@amzn/innovation-sandbox-commons/utils/zod.js";
 import type { AgentConfig } from "@amzn/innovation-sandbox-shared/types/configuration.js";
 import type {
@@ -935,12 +936,37 @@ function authorizeTermination(
   return { isUserOnly: true };
 }
 
+const LEASE_STATE_CONFLICT_MESSAGE =
+  "The lease changed while this request was being processed. Refresh the lease and retry.";
+
+/** The lease error itself, or the cause of a rolled-back guarded lease write. */
+function leaseWriteError(error: unknown): unknown {
+  return error instanceof TransactionFailedAndRolledBack ? error.cause : error;
+}
+
 /**
- * Shared freeze / unfreeze error mapping: a held resource lock → 409, a missing
- * account or user → 404, anything else rethrows. The caller-specific
- * `AccountNotIn{Active,Frozen}Error` status guard is handled before this.
+ * Lifecycle CAS outcomes shared by lease state-changing operations: a lease
+ * that changed since it was read → 409, a lease deleted before its guarded
+ * write → 404. Returns otherwise.
+ */
+function mapLeaseStateConflict(error: unknown): void {
+  const cause = leaseWriteError(error);
+  if (cause instanceof ConcurrentDataModificationException) {
+    throw jsendError(409, LEASE_STATE_CONFLICT_MESSAGE);
+  }
+  if (cause instanceof UnknownItem) {
+    throw jsendError(404, "Lease not found.");
+  }
+}
+
+/**
+ * Shared freeze / unfreeze error mapping: a lease state conflict or a held
+ * resource lock → 409, a missing lease, account or user → 404, anything else
+ * rethrows. The caller-specific `AccountNotIn{Active,Frozen}Error` status
+ * guard is handled before this.
  */
 function mapLeaseLockError(error: unknown): never {
+  mapLeaseStateConflict(error);
   if (error instanceof ResourceLockConflictError) {
     throw jsendError(
       409,
@@ -958,6 +984,7 @@ function mapLeaseLockError(error: unknown): never {
 
 /** Maps known terminateLease errors to HTTP responses; rethrows the rest. */
 function mapTerminateError(error: unknown): never {
+  mapLeaseStateConflict(error);
   if (error instanceof ResourceLockConflictError) {
     throw createHttpJSendError({
       statusCode: 409,
@@ -2341,12 +2368,23 @@ function reviewLease(logger: Logger) {
           error instanceof IneligibleLeaseOwnerError
         ) {
           throw jsendError(400, error.message);
-        } else {
-          throw error;
+        } else if (error instanceof ResourceLockConflictError) {
+          // A reset of this lease is still finishing.
+          throw jsendError(
+            409,
+            "Another operation is currently being processed for this lease. Try again once it completes.",
+          );
         }
+        mapLeaseStateConflict(error);
+        throw error;
       }
     } else {
-      await InnovationSandbox.denyLease({ lease, denier: user }, isbContext);
+      try {
+        await InnovationSandbox.denyLease({ lease, denier: user }, isbContext);
+      } catch (error) {
+        mapLeaseStateConflict(error);
+        throw error;
+      }
     }
 
     // Pre-Smithy body was `{"status":"success","data":null}`. The model omits
