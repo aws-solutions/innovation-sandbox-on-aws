@@ -33,7 +33,7 @@ import { useLeaseActions } from "@amzn/innovation-sandbox-frontend/domains/lease
 import {
   isSandboxSpaceAssignee,
   isSandboxSpaceAvailable,
-  isSandboxSpacesGloballyUsable,
+  isSandboxSpacesUsable,
   SANDBOX_SPACE_ASSIGNEE_ONLY_REASON,
   sandboxSpacePath,
 } from "@amzn/innovation-sandbox-frontend/domains/sandbox-agent/helpers";
@@ -58,7 +58,7 @@ const DEFAULT_LEASE_DETAILS_TAB_ID = "summary";
 export const LeaseDetails = () => {
   const { leaseId } = useParams();
   const setBreadcrumb = useBreadcrumb();
-  const { isAdmin, isManager, user } = useUser();
+  const { isAdmin, isManager, user, actingRole } = useUser();
 
   // Poll while a lock is held so the lock-gated header actions re-enable on
   // their own once the Assignment Processor finishes.
@@ -128,8 +128,9 @@ export const LeaseDetails = () => {
   const enablePrincipalSearch = config?.leases.enablePrincipalSearch ?? false;
   const groupAssignmentMode =
     config?.leases.groupAssignmentMode ?? DEFAULT_GROUP_ASSIGNMENT_MODE;
-  const sandboxSpacesEnabled = isSandboxSpacesGloballyUsable(
+  const sandboxSpacesEnabled = isSandboxSpacesUsable(
     config?.agent.sandboxSpacesEnabled,
+    actingRole,
   );
 
   return (

@@ -8,6 +8,7 @@ import {
 } from "@amzn/innovation-sandbox-shared/types/lease.js";
 import {
   getUserEmail,
+  type IsbRole,
   type IsbUser,
   isIdcUser,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
@@ -43,6 +44,19 @@ export const SANDBOX_SPACE_ASSIGNEE_ONLY_REASON =
 export const isSandboxSpacesGloballyUsable = (
   sandboxSpacesEnabled: boolean | undefined,
 ): boolean => sandboxSpacesEnabled === true;
+
+/**
+ * Whether the current user can open Sandbox Spaces. They run with the user's
+ * own role (the agent connection reads it from the ID token, not the
+ * x-isb-acting-role header), so they are unavailable while the user acts as a
+ * lower role.
+ */
+export const isSandboxSpacesUsable = (
+  sandboxSpacesEnabled: boolean | undefined,
+  actingRole: IsbRole | undefined,
+): boolean =>
+  isSandboxSpacesGloballyUsable(sandboxSpacesEnabled) &&
+  actingRole === undefined;
 
 /** Stable identity used for React keys and scroll anchors. */
 export const getChatMessageAnchorIdentity = (

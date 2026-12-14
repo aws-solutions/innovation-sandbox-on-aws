@@ -40,7 +40,7 @@ import {
   SharedLeaseAccessType,
 } from "@amzn/innovation-sandbox-frontend/domains/leases/model";
 import {
-  isSandboxSpacesGloballyUsable,
+  isSandboxSpacesUsable,
   sandboxSpacePath,
 } from "@amzn/innovation-sandbox-frontend/domains/sandbox-agent/helpers";
 import { useGetConfigurations } from "@amzn/innovation-sandbox-frontend/domains/settings/hooks";
@@ -204,7 +204,7 @@ const LeaseTabContent = ({
   isElevated,
   isManager,
 }: LeaseTabContentProps) => {
-  const { user } = useUser();
+  const { user, actingRole } = useUser();
   const navigate = useNavigate();
   const { data: config } = useGetConfigurations();
   const { selectionType, selectedItems, onSelectionChange, headerActions } =
@@ -341,7 +341,7 @@ const LeaseTabContent = ({
       items={enrichedItems}
       columnDefinitions={getLeaseColumnDefinitions(
         { isAdmin, isManager },
-        isSandboxSpacesGloballyUsable(config?.agent.sandboxSpacesEnabled)
+        isSandboxSpacesUsable(config?.agent.sandboxSpacesEnabled, actingRole)
           ? {
               user,
               onOpenSpace: (lease) => navigate(sandboxSpacePath(lease.leaseId)),

@@ -1,9 +1,13 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  getStoredActingRole,
+  setStoredActingRole,
+} from "@amzn/innovation-sandbox-frontend/helpers/acting-role";
 import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/CognitoAuthService";
 import { useUser } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
 import { createQueryClientWrapper } from "@amzn/innovation-sandbox-frontend/setupTests";
@@ -11,6 +15,7 @@ import {
   authenticated,
   incompleteClaims,
 } from "@amzn/innovation-sandbox-frontend-test/utils/cognitoFixtures";
+import { installMemorySessionStorage } from "@amzn/innovation-sandbox-frontend-test/utils/memorySessionStorage";
 import { generateSchemaData } from "@amzn/innovation-sandbox-shared/test/generate-schema-data";
 import { IdcIdentitySchema } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
@@ -171,5 +176,61 @@ describe("useUser", () => {
       },
       { timeout: 5000 },
     );
+  });
+
+  describe("acting as a lower role", () => {
+    installMemorySessionStorage();
+
+    afterEach(() => {
+      setStoredActingRole(undefined);
+    });
+
+    const renderAs = (roles: ("Admin" | "Manager" | "User")[]) => {
+      const tokenUser = generateSchemaData(IdcIdentitySchema, {
+        email: "admin@example.com",
+        roles,
+      });
+      vi.mocked(CognitoAuthService.getCurrentUser).mockResolvedValue(
+        authenticated(tokenUser),
+      );
+      return renderHook(() => useUser(), {
+        wrapper: createQueryClientWrapper(),
+      });
+    };
+
+    it("narrows the user and the role flags to the acting role", async () => {
+      setStoredActingRole("Manager");
+      const { result } = renderAs(["Admin"]);
+
+      await vi.waitFor(() => {
+        expect(result.current.user?.roles).toEqual(["Manager"]);
+        expect(result.current.roles).toEqual(["Manager"]);
+        expect(result.current.tokenRoles).toEqual(["Admin"]);
+        expect(result.current.actingRole).toBe("Manager");
+        expect(result.current.isAdmin).toBe(false);
+        expect(result.current.isManager).toBe(true);
+      });
+    });
+
+    it("follows a switch made after the user loaded", async () => {
+      const { result } = renderAs(["Admin"]);
+      await vi.waitFor(() => expect(result.current.roles).toEqual(["Admin"]));
+
+      act(() => setStoredActingRole("User"));
+
+      expect(result.current.roles).toEqual(["User"]);
+      expect(result.current.actingRole).toBe("User");
+    });
+
+    it("clears a stored role above the user's highest role", async () => {
+      setStoredActingRole("Admin");
+      const { result } = renderAs(["Manager"]);
+
+      await vi.waitFor(() => {
+        expect(result.current.roles).toEqual(["Manager"]);
+        expect(result.current.actingRole).toBeUndefined();
+      });
+      expect(getStoredActingRole()).toBeUndefined();
+    });
   });
 });

@@ -11,6 +11,7 @@ import {
   isSandboxSpaceAssignee,
   isSandboxSpaceAvailable,
   isSandboxSpacesGloballyUsable,
+  isSandboxSpacesUsable,
 } from "@amzn/innovation-sandbox-frontend/domains/sandbox-agent/helpers";
 import type { ChatRenderableMessage } from "@amzn/innovation-sandbox-frontend/domains/sandbox-agent/types";
 import { createActiveLease } from "@amzn/innovation-sandbox-frontend/mocks/factories/leaseFactory";
@@ -193,6 +194,23 @@ describe("isSandboxSpacesGloballyUsable", () => {
     ["the capability is undefined", undefined],
   ])("is false when %s", (_description, capability) => {
     expect(isSandboxSpacesGloballyUsable(capability)).toBe(false);
+  });
+});
+
+describe("isSandboxSpacesUsable", () => {
+  it("is true when the capability is enabled and the user acts as no other role", () => {
+    expect(isSandboxSpacesUsable(true, undefined)).toBe(true);
+  });
+
+  it.each(["Manager", "User"] as const)(
+    "is false while the user acts as %s",
+    (actingRole) => {
+      expect(isSandboxSpacesUsable(true, actingRole)).toBe(false);
+    },
+  );
+
+  it("is false when the capability is disabled", () => {
+    expect(isSandboxSpacesUsable(false, undefined)).toBe(false);
   });
 });
 

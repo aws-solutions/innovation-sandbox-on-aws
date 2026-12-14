@@ -1,7 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { screen } from "@testing-library/react";
+import createWrapper from "@cloudscape-design/components/test-utils/dom";
+import { screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,6 +13,7 @@ import {
 } from "@amzn/innovation-sandbox-frontend/components/AppLayout/BaseLayout";
 import { useGetConfigurations } from "@amzn/innovation-sandbox-frontend/domains/settings/hooks";
 import { AdminConfigurationView } from "@amzn/innovation-sandbox-frontend/domains/settings/model";
+import { getStoredActingRole } from "@amzn/innovation-sandbox-frontend/helpers/acting-role";
 import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/CognitoAuthService";
 import { useUser } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
 import {
@@ -26,6 +28,8 @@ import { IdcIdentity } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 // disagree on ordering "@amzn/...-frontend-test" against "@amzn/...-frontend/".
 const { authenticated } =
   await import("@amzn/innovation-sandbox-frontend-test/utils/cognitoFixtures");
+const { installMemorySessionStorage } =
+  await import("@amzn/innovation-sandbox-frontend-test/utils/memorySessionStorage");
 
 // Builds the aggregate configuration view with maintenance toggled on or off.
 const configWithMaintenance = (enabled: boolean): AdminConfigurationView => {
@@ -226,5 +230,63 @@ describe("BaseLayout", () => {
     expect(
       screen.queryByRole("link", { name: "Permission Sets" }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("View as", () => {
+    installMemorySessionStorage();
+
+    const openUserMenu = () => {
+      const userMenu = createWrapper()
+        .findTopNavigation()!
+        .findUtility(2)!
+        .findMenuDropdownType()!;
+      userMenu.openDropdown();
+      return userMenu;
+    };
+
+    test("narrows the app to the chosen role until the user returns", async () => {
+      vi.mocked(CognitoAuthService.getCurrentUser).mockResolvedValue(
+        authenticated(userWithRoles(["User", "Admin"])),
+      );
+      server.use(adminConfigGetHandler(configWithMaintenance(false)));
+      globalThis.history.pushState({}, "", "/accounts");
+
+      renderComponent();
+
+      expect(
+        await screen.findByRole("link", { name: "Accounts" }),
+      ).toBeInTheDocument();
+      openUserMenu().findItemById("view-as.User")!.click();
+
+      expect(await screen.findByText("Viewing as User")).toBeVisible();
+      expect(getStoredActingRole()).toBe("User");
+      expect(globalThis.location.pathname).toBe("/");
+      expect(
+        screen.queryByRole("link", { name: "Accounts" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: "Approvals" }),
+      ).not.toBeInTheDocument();
+
+      screen.getByRole("button", { name: "Return to Administrator" }).click();
+
+      await waitFor(() =>
+        expect(screen.queryByText("Viewing as User")).not.toBeInTheDocument(),
+      );
+      expect(getStoredActingRole()).toBeUndefined();
+      expect(
+        await screen.findByRole("link", { name: "Accounts" }),
+      ).toBeInTheDocument();
+    });
+
+    test("offers no role switch to a user with a single role", async () => {
+      server.use(adminConfigGetHandler(configWithMaintenance(false)));
+
+      renderComponent();
+
+      await screen.findByTestId("user-settled");
+      expect(openUserMenu().findItemById("view-as.User")).toBeNull();
+      expect(screen.queryByText(/^Viewing as/)).not.toBeInTheDocument();
+    });
   });
 });
