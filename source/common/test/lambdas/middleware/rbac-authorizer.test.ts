@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
 
+import { authorizationMap } from "@amzn/innovation-sandbox-commons/lambda/authorization-map.js";
 import {
   getAllowedRoles,
   isAllowedInMaintenanceMode,
@@ -10,7 +11,9 @@ import {
 import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
 import {
   type IsbRole,
+  getRolesAtOrBelow,
   IdcIdentitySchema,
+  IsbRoleSchema,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
 
 describe("getAllowedRoles", () => {
@@ -445,5 +448,25 @@ describe("isAllowedInMaintenanceMode", () => {
     expect(
       isAllowedInMaintenanceMode(regularUser, "/configurations", "POST"),
     ).toBe(false);
+  });
+});
+
+// The acting-role header (api-middleware-bundle.ts) narrows a user to one role
+// at or below their highest. That grants nothing the user's own roles do not
+// only while access stays nested, which this test enforces.
+describe("authorizationMap", () => {
+  it("allows every role above any role a route allows", () => {
+    for (const [path, methods] of Object.entries(authorizationMap)) {
+      for (const [method, allowed] of Object.entries(methods)) {
+        for (const role of allowed ?? []) {
+          const rolesAtOrAbove = IsbRoleSchema.options.filter((candidate) =>
+            getRolesAtOrBelow(candidate).includes(role),
+          );
+          expect(allowed, `${method} ${path}`).toEqual(
+            expect.arrayContaining(rolesAtOrAbove),
+          );
+        }
+      }
+    }
   });
 });

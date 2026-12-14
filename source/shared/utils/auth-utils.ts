@@ -62,6 +62,13 @@ export const COGNITO_IDC_USER_NAME_CLAIM = "custom:idc_user_name";
  * claims; redacted from request logs by the sanitizer middleware.
  */
 export const IDENTITY_HEADER = "x-isb-identity";
+/**
+ * Optional HTTP header naming the role a signed-in user acts as, so an
+ * administrator or manager can use the web UI as a lower role. The API grants
+ * it only when it is at or below the highest role in the verified ID token,
+ * and narrows the caller's roles to it; M2M callers may not send it.
+ */
+export const ACTING_ROLE_HEADER = "x-isb-acting-role";
 // Uses email format because fields like createdBy validate with z.string().email().
 // The .local TLD is reserved (RFC 6762) and cannot receive real email.
 export const M2M_EMAIL_DOMAIN = "automation.local";
