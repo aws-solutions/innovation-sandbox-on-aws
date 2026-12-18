@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  AssignmentSchemaVersion,
   PersistedAssignmentLeaseIndexKeySchema,
   PersistedGroupAssignmentSchema,
   PersistedGroupMembershipCacheSchema,
@@ -81,6 +82,29 @@ function validGroupMembershipCache(overrides = {}) {
 }
 
 describe("Principal Validation", () => {
+  it("defaults legacy user and group assignment status to ACTIVE", () => {
+    expect(
+      PersistedUserAssignmentSchema.parse(validUserAssignment()).status,
+    ).toBe("ACTIVE");
+    expect(
+      PersistedGroupAssignmentSchema.parse(validGroupAssignment()).status,
+    ).toBe("ACTIVE");
+  });
+
+  it.each(["ACTIVE", "INACTIVE"])(
+    "stores %s on both existing assignment shapes",
+    (status) => {
+      expect(
+        PersistedUserAssignmentSchema.parse(validUserAssignment({ status }))
+          .status,
+      ).toBe(status);
+      expect(
+        PersistedGroupAssignmentSchema.parse(validGroupAssignment({ status }))
+          .status,
+      ).toBe(status);
+    },
+  );
+
   describe("IdcPrincipalIdSchema", () => {
     it.each([VALID_UUID, VALID_IDC_ID_PREFIXED])(
       "should accept valid IDC ID: %s",
@@ -492,7 +516,7 @@ describe("Assignment schema compatibility", () => {
       PersistedUserAssignmentSchema.safeParse(
         validUserAssignment({
           meta: {
-            schemaVersion: PrincipalSchemaVersion + 1,
+            schemaVersion: AssignmentSchemaVersion + 1,
             createdTime: NOW,
             lastEditTime: NOW,
           },

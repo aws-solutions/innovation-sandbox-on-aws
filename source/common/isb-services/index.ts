@@ -317,10 +317,6 @@ export class IsbServices {
       idcStackConfigStore: IsbServices.idcStackConfigStore(env),
       ssoAdminClient: IsbClients.ssoAdmin(env, credentials),
       identityStoreClient: IsbClients.identityStore(env, credentials),
-      resourceGroupsTaggingApiClient: IsbClients.resourceGroupsTaggingApi(
-        env,
-        credentials,
-      ),
     });
   }
 

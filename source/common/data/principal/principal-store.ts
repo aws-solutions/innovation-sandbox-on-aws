@@ -8,11 +8,13 @@ import {
 } from "@amzn/innovation-sandbox-commons/data/common-types.js";
 import type { PersistedPermissionSetCacheItem } from "@amzn/innovation-sandbox-commons/data/permission-set/permission-set.js";
 import type {
+  GroupAssignmentInput,
   PersistedAssignment,
   PersistedGroupAssignment,
   PersistedGroupMembershipCache,
   PersistedPrincipalCacheItem,
   PersistedUserAssignment,
+  UserAssignmentInput,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal.js";
 import type { PrincipalType } from "@amzn/innovation-sandbox-shared/types/principal.js";
 
@@ -21,9 +23,10 @@ export interface DeleteAssignmentProps {
   principalType: PrincipalType;
   sk: string;
   expectedLastEditTime?: string;
+  expectedState?: Pick<PersistedAssignment, "meta">;
 }
 
-export interface DeleteAssignmentsByLeasePrincipalProps {
+export interface FindAssignmentProps {
   principalId: string;
   principalType: PrincipalType;
   leaseId: string;
@@ -32,13 +35,24 @@ export interface DeleteAssignmentsByLeasePrincipalProps {
 }
 
 export abstract class PrincipalStore {
-  abstract createUserAssignment(
-    assignment: PersistedUserAssignment,
-  ): Promise<PersistedUserAssignment>;
+  abstract saveAssignmentState(
+    next: PersistedAssignment,
+    previous?: PersistedAssignment,
+  ): Promise<PersistedAssignment>;
 
-  abstract createGroupAssignment(
-    assignment: PersistedGroupAssignment,
-  ): Promise<PersistedGroupAssignment>;
+  abstract getMatchingAssignmentRows(
+    props: FindAssignmentProps,
+  ): Promise<PersistedAssignment[]>;
+
+  abstract getCleanupAssignments(
+    accountId: string,
+    currentLeaseId?: string,
+  ): Promise<PersistedAssignment[]>;
+
+  abstract hasRemainingCleanupAssignments(
+    accountId: string,
+    currentLeaseId?: string,
+  ): Promise<boolean>;
 
   /**
    * @deprecated Assignment identity now includes the permission set. Use
@@ -64,21 +78,15 @@ export abstract class PrincipalStore {
     leaseId: string;
   }): Promise<PersistedAssignment[]>;
 
-  abstract findAssignment(props: {
-    principalId: string;
-    principalType: PrincipalType;
-    leaseId: string;
-    permissionSetArn?: string;
-    builtInPermissionSetArn?: string;
-  }): Promise<PersistedAssignment | undefined>;
+  abstract findAssignment(
+    props: FindAssignmentProps,
+  ): Promise<PersistedAssignment | undefined>;
 
   abstract deleteAssignment(props: DeleteAssignmentProps): Promise<boolean>;
 
-  abstract deleteAssignmentsByLeasePrincipal(
-    props: DeleteAssignmentsByLeasePrincipalProps,
-  ): Promise<number>;
-
   abstract getAssignmentsForLease(props: {
+    /** Read every page, including pages containing only inactive assignments. */
+    allPages?: boolean;
     leaseId: string;
     pageIdentifier?: string;
     pageSize?: number;
@@ -99,9 +107,8 @@ export abstract class PrincipalStore {
   ): Promise<void>;
 
   /**
-   * @deprecated Assignment identity now includes the permission set. Use
-   * {@link deleteAssignmentsByLeasePrincipal}; omit `permissionSetArn` to delete every
-   * assignment for the principal and lease.
+   * @deprecated Deletes only the legacy lease key. Use {@link deleteAssignment}
+   * with the stored sort key for an assignment found during cleanup.
    */
   abstract deleteUserAssignment(
     userId: string,
@@ -109,9 +116,8 @@ export abstract class PrincipalStore {
   ): Promise<OptionalItem>;
 
   /**
-   * @deprecated Assignment identity now includes the permission set. Use
-   * {@link deleteAssignmentsByLeasePrincipal}; omit `permissionSetArn` to delete every
-   * assignment for the principal and lease.
+   * @deprecated Deletes only the legacy lease key. Use {@link deleteAssignment}
+   * with the stored sort key for an assignment found during cleanup.
    */
   abstract deleteGroupAssignment(
     groupId: string,
@@ -119,7 +125,7 @@ export abstract class PrincipalStore {
   ): Promise<OptionalItem>;
 
   abstract batchPutAssignments(
-    assignments: PersistedAssignment[],
+    assignments: (UserAssignmentInput | GroupAssignmentInput)[],
   ): Promise<void>;
 
   abstract getAllGroupAssignmentKeys(): Promise<

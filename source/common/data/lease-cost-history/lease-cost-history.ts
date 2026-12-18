@@ -116,11 +116,12 @@ const TtlSchema = z
 /**
  * The `ttl` a producer stamps on a row: the lease's own end plus the operator's
  * `leases.ttl` retention window, so a lease and its cost history cannot outlive
- * each other. A lease with no end at all -- `requireMaxDuration` off, no
- * `expirationDate` and no duration -- has no expiry to anchor to, so the row's own
- * insert is the anchor. The anchor is the lease's end rather than `leases.ttl`
- * because an Active or Frozen lease carries no `ttl` at all: `MonitoredLeaseSchema`
- * omits it, and only the denied and expired shapes stamp one.
+ * each other. A lease with no `expirationDate` has no expiry to anchor to, so the
+ * row's own insert is the anchor; its stored duration is not used, because it can
+ * be out of date after an expiration edit. The anchor is the lease's end rather
+ * than `leases.ttl` because an Active or Frozen lease carries no `ttl` at all:
+ * `MonitoredLeaseSchema` omits it, and only the denied and expired shapes stamp
+ * one.
  *
  * Known limitation: rows written before a lease extension carry the pre-extension
  * expiry, and an append-only table cannot re-stamp them, so an extended lease
@@ -129,11 +130,8 @@ const TtlSchema = z
 export function calculateCostHistoryTtl(props: {
   retentionDays: number;
   expirationDate?: string;
-  startDate?: string;
-  leaseDurationInHours?: number;
 }): number {
-  const { retentionDays, expirationDate, startDate, leaseDurationInHours } =
-    props;
+  const { retentionDays, expirationDate } = props;
   // `leases.ttl` is capped on write but deliberately uncapped on read, so a
   // stored value can exceed the cap TTL_MAX_DAYS_AHEAD is derived from. Losing
   // retention past MAX_TTL_DAYS beats failing every write against TtlSchema.
@@ -141,38 +139,18 @@ export function calculateCostHistoryTtl(props: {
     retentionDays,
     CONFIG_BOUNDS.MAX_TTL_DAYS,
   );
-  const leaseEnd = resolveLeaseEnd({
-    expirationDate,
-    startDate,
-    leaseDurationInHours,
-  });
-  if (leaseEnd === undefined) {
+  if (expirationDate === undefined) {
     return calculateTtlInEpochSeconds(boundedRetentionDays);
   }
+  // An unreadable end throws rather than falling through: the insert-anchored
+  // ttl is SHORTER, so a corrupt value would discard cost history while the
+  // lease is still running.
+  const leaseEnd = requireValid(
+    parseDatetime(expirationDate),
+    "expirationDate",
+  );
   return Math.floor(
     leaseEnd.plus({ days: boundedRetentionDays }).valueOf() / 1000,
-  );
-}
-
-function resolveLeaseEnd(props: {
-  expirationDate?: string;
-  startDate?: string;
-  leaseDurationInHours?: number;
-}): DateTime<true> | undefined {
-  const { expirationDate, startDate, leaseDurationInHours } = props;
-  // An unreadable end throws rather than falling through: the fallbacks handle a
-  // lease with no end, and the insert-anchored one stamps a SHORTER ttl, so a
-  // corrupt value would discard cost history while the lease is still running.
-  if (expirationDate !== undefined) {
-    return requireValid(parseDatetime(expirationDate), "expirationDate");
-  }
-  if (startDate === undefined || leaseDurationInHours === undefined) {
-    return undefined;
-  }
-  const start = requireValid(parseDatetime(startDate), "startDate");
-  return requireValid(
-    start.plus({ hours: leaseDurationInHours }),
-    "leaseDurationInHours",
   );
 }
 

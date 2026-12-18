@@ -118,9 +118,7 @@ export class IsbLambdaFunction<
     });
 
     this.kmsKey = props.kmsKey ?? IsbKmsKeys.get(scope, props.namespace);
-    this.kmsKey.grantEncryptDecrypt(
-      new ServicePrincipal("logs.amazonaws.com", { region: Aws.REGION }),
-    );
+    IsbKmsKeys.grantCloudWatchLogs(this.kmsKey);
 
     if (props.logGroup === undefined) {
       //if no log group provided, explicitly manage the default lambda log group instead

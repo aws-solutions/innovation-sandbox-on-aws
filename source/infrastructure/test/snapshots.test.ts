@@ -208,11 +208,20 @@ describe("IsbComputeStack Snapshot", () => {
     ensureDirSync(path.join(__dirname, "..", "..", "frontend", "dist"));
     const app = new App({
       context: {
+        deploymentMethod: "cloudformation_s3",
         privateSandboxAgentRuntimeEcrRepo: "isb-sandbox-agent-runtime-test",
       },
     });
     const stack = new IsbComputeStack(app, "IsbComputeStack");
     template = Template.fromStack(stack);
+  });
+
+  it("sets the selected deployment method in the heartbeat environment", () => {
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Description:
+        "Periodic heartbeat lambda for summarizing the solution deployment",
+      Environment: { Variables: { DEPLOYMENT_METHOD: "cloudformation_s3" } },
+    });
   });
 
   it("grants Lease Monitoring read-write on the lease cost history table", () => {

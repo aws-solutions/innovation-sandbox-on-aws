@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  leaseDurationFromDates,
   LeaseSchemaVersion,
   newestCopyOfEachLease,
   PersistedApprovalDeniedLeaseSchema,
@@ -767,5 +768,30 @@ describe("newestCopyOfEachLease", () => {
         copy("lease-1", "Frozen"),
       ]),
     ).toEqual([copy("lease-1", "Frozen")]);
+  });
+});
+
+describe("leaseDurationFromDates", () => {
+  const start = "2026-12-01T09:00:00.000Z";
+
+  it("returns the hours from the start to the expiration", () => {
+    expect(leaseDurationFromDates(start, "2026-12-04T09:00:00.000Z")).toBe(72);
+  });
+
+  it("keeps a fractional hour", () => {
+    expect(leaseDurationFromDates(start, "2026-12-02T09:30:00.000Z")).toBe(
+      24.5,
+    );
+  });
+
+  it("returns undefined for an expiration at or before the start", () => {
+    expect(leaseDurationFromDates(start, start)).toBeUndefined();
+    expect(
+      leaseDurationFromDates(start, "2026-12-01T08:00:00.000Z"),
+    ).toBeUndefined();
+  });
+
+  it("returns undefined without an expiration", () => {
+    expect(leaseDurationFromDates(start, undefined)).toBeUndefined();
   });
 });

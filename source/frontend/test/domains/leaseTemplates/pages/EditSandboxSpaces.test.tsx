@@ -5,19 +5,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { BrowserRouter as Router } from "react-router";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
-import {
-  showErrorToast,
-  showSuccessToast,
-} from "@amzn/innovation-sandbox-frontend/components/Toast";
-import { EditSandboxSpaces } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/pages/EditSandboxSpaces";
-import { SANDBOX_SPACES_CONSTRAINTS } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/validation";
-import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
-import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
-import { mockBasicLeaseTemplate } from "@amzn/innovation-sandbox-frontend/mocks/handlers/leaseTemplateHandlers";
-import { server } from "@amzn/innovation-sandbox-frontend/mocks/server";
-import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
 import {
   expectNoMonitoringMessage,
   expectNoMonitoringToggle,
@@ -30,6 +19,17 @@ import {
   SANDBOX_SPACES_GATE_OFF_SWITCHED_OFF,
   SANDBOX_SPACES_GATE_OFF_UNUSED,
 } from "@amzn/innovation-sandbox-frontend-test/utils/sandboxSpacesGate";
+import {
+  showErrorToast,
+  showSuccessToast,
+} from "@amzn/innovation-sandbox-frontend/components/Toast";
+import { EditSandboxSpaces } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/pages/EditSandboxSpaces";
+import { SANDBOX_SPACES_CONSTRAINTS } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/validation";
+import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
+import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
+import { mockBasicLeaseTemplate } from "@amzn/innovation-sandbox-frontend/mocks/handlers/leaseTemplateHandlers";
+import { server } from "@amzn/innovation-sandbox-frontend/mocks/server";
+import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
 
 const mockNavigate = vi.fn();
 const mockUuid = mockBasicLeaseTemplate.uuid;
@@ -169,6 +169,31 @@ describe("EditSandboxSpaces", () => {
       </Router>,
     );
 
+  async function renderAndExpectDisabledDefault() {
+    // Validation needs the catalog, which is fetched after the template and settings.
+    const catalogResponse = new Promise<void>((resolve) => {
+      const onResponse = ({ request }: { request: Request }) => {
+        if (
+          request.url === `${getConfig().ApiUrl}/configurations/agent/models`
+        ) {
+          resolve();
+        }
+      };
+      server.events.on("response:mocked", onResponse);
+      onTestFinished(() =>
+        server.events.removeListener("response:mocked", onResponse),
+      );
+    });
+
+    renderComponent();
+    await catalogResponse;
+    expect(
+      await screen.findByText(
+        SANDBOX_SPACES_CONSTRAINTS.ERROR_DEFAULT_MODEL_DISABLED,
+      ),
+    ).toBeInTheDocument();
+  }
+
   test("renders the Sandbox Spaces edit form", async () => {
     pinTemplate();
     renderComponent();
@@ -276,16 +301,8 @@ describe("EditSandboxSpaces", () => {
     });
     const submitSpy = mockUpdate();
 
-    renderComponent();
     const user = userEvent.setup();
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          SANDBOX_SPACES_CONSTRAINTS.ERROR_DEFAULT_MODEL_DISABLED,
-        ),
-      ).toBeInTheDocument();
-    });
+    await renderAndExpectDisabledDefault();
 
     await user.click(
       screen.getByRole("button", {
@@ -338,16 +355,8 @@ describe("EditSandboxSpaces", () => {
     });
     const submitSpy = mockUpdate();
 
-    renderComponent();
     const user = userEvent.setup();
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          SANDBOX_SPACES_CONSTRAINTS.ERROR_DEFAULT_MODEL_DISABLED,
-        ),
-      ).toBeInTheDocument();
-    });
+    await renderAndExpectDisabledDefault();
 
     // The disabled default's row offers Remove, which clears the default and
     // drops the model from the selection.
@@ -381,16 +390,8 @@ describe("EditSandboxSpaces", () => {
     });
     const submitSpy = mockUpdate();
 
-    renderComponent();
     const user = userEvent.setup();
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          SANDBOX_SPACES_CONSTRAINTS.ERROR_DEFAULT_MODEL_DISABLED,
-        ),
-      ).toBeInTheDocument();
-    });
+    await renderAndExpectDisabledDefault();
     await user.click(screen.getByRole("checkbox", SANDBOX_SPACES_TOGGLE));
     await user.click(screen.getByRole("button", { name: /save changes/i }));
 
@@ -412,16 +413,8 @@ describe("EditSandboxSpaces", () => {
     });
     const submitSpy = mockUpdate();
 
-    renderComponent();
     const user = userEvent.setup();
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          SANDBOX_SPACES_CONSTRAINTS.ERROR_DEFAULT_MODEL_DISABLED,
-        ),
-      ).toBeInTheDocument();
-    });
+    await renderAndExpectDisabledDefault();
     await user.click(
       screen.getByRole("button", { name: `Remove ${DISABLED_MODEL.name}` }),
     );

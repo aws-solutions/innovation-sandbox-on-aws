@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ApiGatewayV2WebSocketToSqs } from "@aws-solutions-constructs/aws-apigatewayv2websocket-sqs";
-import { Aws, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
+import { Aws, Duration, RemovalPolicy, Stack, Token } from "aws-cdk-lib";
 import { WebSocketStage } from "aws-cdk-lib/aws-apigatewayv2";
 import { WebSocketIamAuthorizer } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { WebSocketLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
@@ -27,7 +27,12 @@ import {
   ServicePrincipal,
 } from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { FilterPattern, LogGroup, MetricFilter } from "aws-cdk-lib/aws-logs";
+import {
+  FilterPattern,
+  ILogGroup,
+  LogGroup,
+  MetricFilter,
+} from "aws-cdk-lib/aws-logs";
 import { Queue } from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
 import path from "node:path";
@@ -36,6 +41,7 @@ import { type AgentRuntimeEnvironment } from "@amzn/innovation-sandbox-agent-run
 import { AGENT_MEMORY_NAMESPACES } from "@amzn/innovation-sandbox-commons/isb-services/sandbox-agent/index.js";
 import { AgentWorkerLambdaEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/agent-worker-lambda-environment.js";
 import { AgentConnectLambdaEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/connect-lambda-environment.js";
+import { LogGroupRetention } from "@amzn/innovation-sandbox-infrastructure/components/custom-resources/log-group-retention";
 import { IsbLambdaFunction } from "@amzn/innovation-sandbox-infrastructure/components/isb-lambda-function";
 import { IsbKmsKeys } from "@amzn/innovation-sandbox-infrastructure/components/kms";
 import { guardrailVersionForDeployment } from "@amzn/innovation-sandbox-infrastructure/components/sandbox-agent/agent-guardrail-version";
@@ -101,6 +107,11 @@ export class SandboxAgent extends Construct {
    */
   public readonly mcpGateway: McpGateway;
   public readonly webSocketStage: WebSocketStage;
+  /**
+   * Sandbox Spaces log groups outside IsbLogGroups (WebSocket access and
+   * execution logs, AgentCore runtime logs), for the weekly log archive.
+   */
+  public readonly archivedLogGroups: ILogGroup[];
 
   constructor(scope: Construct, id: string, props: SandboxAgentProps) {
     super(scope, id);
@@ -120,6 +131,9 @@ export class SandboxAgent extends Construct {
     const tableRemovalPolicy = devMode
       ? RemovalPolicy.DESTROY
       : RemovalPolicy.RETAIN;
+    const logRetentionDays = Token.asNumber(
+      getContextFromMapping(scope, "cloudWatchLogRetentionInDays"),
+    );
 
     // WebSocket API → SQS FIFO. CMK-encrypted, 960s visibility timeout,
     // sendMessage custom route, DLQ maxReceiveCount 3.
@@ -189,7 +203,10 @@ export class SandboxAgent extends Construct {
         maxReceiveCount: 3,
         customRouteName: "sendMessage",
         defaultIamAuthorization: false,
-        logGroupProps: { removalPolicy: tableRemovalPolicy },
+        logGroupProps: {
+          removalPolicy: tableRemovalPolicy,
+          retention: logRetentionDays,
+        },
         // Override the default VTL template to use the connection id as MessageGroupId.
         // It is set by API Gateway, so a caller cannot target another user's group.
         defaultRouteRequestTemplate: {
@@ -231,6 +248,14 @@ export class SandboxAgent extends Construct {
     this.webSocketUrl = webSocketToSqs.webSocketStage.url;
     // ARN pattern for execute-api:Invoke on all routes of this WebSocket API
     this.webSocketExecuteApiArn = `arn:${Aws.PARTITION}:execute-api:${Aws.REGION}:${Aws.ACCOUNT_ID}:${webSocketToSqs.webSocketApi.apiId}/${webSocketToSqs.webSocketStage.stageName}/*`;
+
+    addCfnGuardSuppression(webSocketToSqs.apiGatewayLogGroup, [
+      "CW_LOGGROUP_RETENTION_PERIOD_CHECK",
+    ]); // Retention period is defined in CfnMapping and evades the CFN Guard check
+
+    // API Gateway creates the WebSocket execution log group itself, so it is
+    // not a stack resource; its retention is set below with the runtime's.
+    const webSocketExecutionLogGroupName = `/aws/apigateway/${webSocketToSqs.webSocketApi.apiId}/${webSocketToSqs.webSocketStage.stageName}`;
 
     addCfnGuardSuppression(webSocketToSqs.sqsQueue, [
       "SQS_QUEUE_ENCRYPTED_KMS",
@@ -577,6 +602,26 @@ export class SandboxAgent extends Construct {
       "RuntimeApplicationLogGroup",
       `/aws/bedrock-agentcore/runtimes/${this.agentRuntime.attrAgentRuntimeId}-DEFAULT`,
     );
+    // AgentCore creates the runtime's application log group on first use, so
+    // it is imported rather than owned. Set retention on it and on the
+    // WebSocket execution log group, creating them first if needed.
+    new LogGroupRetention(this, "ServiceLogGroupRetention", {
+      namespace,
+      logGroupNames: [
+        webSocketExecutionLogGroupName,
+        runtimeApplicationLogGroup.logGroupName,
+      ],
+      retentionInDays: logRetentionDays,
+    });
+    this.archivedLogGroups = [
+      webSocketToSqs.apiGatewayLogGroup,
+      LogGroup.fromLogGroupName(
+        this,
+        "WebSocketExecutionLogGroup",
+        webSocketExecutionLogGroupName,
+      ),
+      runtimeApplicationLogGroup,
+    ];
 
     // Runtime's `flushMemory` emits a JSON log with `message =
     // "MemoryWriteFailure"` when a turn cannot be persisted to STM

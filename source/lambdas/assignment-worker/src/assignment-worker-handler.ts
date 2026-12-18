@@ -1,18 +1,21 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
+import type { SQSBatchResponse, SQSEvent, SQSRecord } from "aws-lambda";
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
 import {
   SendTaskFailureCommand,
   SendTaskSuccessCommand,
 } from "@aws-sdk/client-sfn";
-import type { SQSBatchResponse, SQSEvent, SQSRecord } from "aws-lambda";
 import pThrottle from "p-throttle";
 import { z } from "zod";
 
 import { ValidationException } from "@amzn/innovation-sandbox-commons/data/global-config/global-config-utils.js";
 import { IsbServices } from "@amzn/innovation-sandbox-commons/isb-services/index.js";
 import {
+  AssignmentGrantDeniedError,
   processAssignment,
   ProcessAssignmentServices,
   resolveAssignmentAction,
@@ -91,7 +94,8 @@ export const handler = baseMiddlewareBundle({
  * 3. Performs the IDC GRANT/REVOKE (or skips on NO_OP) via processAssignment()
  * 4. Reports the result to the Step Function via SendTaskSuccess
  *
- * On failure, the message is returned in batchItemFailures so SQS retries it.
+ * Grant rejections are acknowledged after the task failure callback succeeds.
+ * Retryable failures are returned in batchItemFailures for SQS redelivery.
  * On the final attempt (ApproximateReceiveCount >= maxReceiveCount) the worker
  * also calls SendTaskFailure so the Map branch unblocks immediately rather than
  * waiting for the task heartbeat timeout, before the message lands in the DLQ.
@@ -240,6 +244,7 @@ async function handleAssignmentFailure(
   const errorName = error instanceof Error ? error.name : "UnknownError";
 
   if (
+    error instanceof AssignmentGrantDeniedError ||
     error instanceof SystemPermissionSetGrantError ||
     error instanceof ValidationException
   ) {

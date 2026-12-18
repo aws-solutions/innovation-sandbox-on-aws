@@ -5,8 +5,9 @@ import { IsbKmsKeys } from "@amzn/innovation-sandbox-infrastructure/components/k
 import { getContextFromMapping } from "@amzn/innovation-sandbox-infrastructure/helpers/cdk-context";
 import { addCfnGuardSuppression } from "@amzn/innovation-sandbox-infrastructure/helpers/cfn-guard";
 import { isDevMode } from "@amzn/innovation-sandbox-infrastructure/helpers/deployment-mode";
+import { IsbComputeResources } from "@amzn/innovation-sandbox-infrastructure/isb-compute-resources";
 import { RemovalPolicy, Stack, Token } from "aws-cdk-lib";
-import { LogGroup } from "aws-cdk-lib/aws-logs";
+import { ILogGroup, LogGroup } from "aws-cdk-lib/aws-logs";
 import { Construct } from "constructs";
 
 export class IsbLogGroups {
@@ -90,12 +91,13 @@ export class IsbLogGroups {
     return IsbLogGroups.logGroups[logGroupId];
   }
 
-  public static getAllGroups(scope: Construct, namespace: string): LogGroup[] {
+  public static getAllGroups(scope: Construct, namespace: string): ILogGroup[] {
     return [
       IsbLogGroups.globalLogGroup(scope, namespace),
       IsbLogGroups.cleanupLogGroup(scope, namespace),
       IsbLogGroups.authLogGroup(scope, namespace),
       IsbLogGroups.customResourceLogGroup(scope, namespace),
+      ...IsbComputeResources.sandboxAgent.archivedLogGroups,
     ];
   }
 }

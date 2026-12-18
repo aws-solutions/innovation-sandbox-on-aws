@@ -70,6 +70,23 @@ export class LogArchiving extends Construct {
     addCfnGuardSuppression(archivingBucket, ["S3_BUCKET_LOGGING_ENABLED"]);
 
     const stack = Stack.of(scope);
+    kmsKey.addToResourcePolicy(
+      new PolicyStatement({
+        sid: "AllowCloudWatchLogsExportThroughS3",
+        effect: Effect.ALLOW,
+        principals: [
+          new ServicePrincipal(`logs.${stack.region}.amazonaws.com`),
+        ],
+        actions: ["kms:GenerateDataKey", "kms:Decrypt"],
+        resources: ["*"],
+        conditions: {
+          StringEquals: {
+            "kms:ViaService": `s3.${stack.region}.amazonaws.com`,
+          },
+          StringEqualsIfExists: { "aws:SourceAccount": stack.account },
+        },
+      }),
+    );
     archivingBucket.addToResourcePolicy(
       new PolicyStatement({
         sid: "S3BucketReadPermissions",

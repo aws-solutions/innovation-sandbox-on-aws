@@ -23,10 +23,7 @@ import {
   base64EncodeCompositeKey,
   InvalidPageIdentifierError,
 } from "@amzn/innovation-sandbox-commons/data/encoding.js";
-import {
-  BatchUnprocessedItemsError,
-  ItemAlreadyExists,
-} from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { BatchUnprocessedItemsError } from "@amzn/innovation-sandbox-commons/data/errors.js";
 import {
   PERMISSION_SET_CACHE_PK,
   permissionSetCacheSk,
@@ -43,6 +40,7 @@ import {
   userPk,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal-dynamodb-keys.js";
 import {
+  AssignmentSchemaVersion,
   PersistedGroupAssignmentSchema,
   PersistedGroupMembershipCacheSchema,
   PersistedUserAssignmentSchema,
@@ -66,6 +64,7 @@ const CUSTOM_PERMISSION_SET_ARN =
 
 function makeUserAssignment(overrides: Record<string, unknown> = {}) {
   return generateSchemaData(PersistedUserAssignmentSchema, {
+    status: "ACTIVE",
     pk: userPk(VALID_UUID),
     sk: leaseSk(VALID_UUID),
     userId: VALID_UUID,
@@ -83,6 +82,7 @@ function makeUserAssignment(overrides: Record<string, unknown> = {}) {
 
 function makeGroupAssignment(overrides: Record<string, unknown> = {}) {
   return generateSchemaData(PersistedGroupAssignmentSchema, {
+    status: "ACTIVE",
     pk: groupPk(VALID_UUID),
     sk: leaseSk(VALID_UUID),
     leaseId: VALID_UUID,
@@ -148,100 +148,288 @@ describe("DynamoPrincipalStore", () => {
     vi.useRealTimers();
   });
 
-  describe("createUserAssignment", () => {
-    it("should create a user assignment with conditional write", async () => {
-      mockDynamoClient.on(PutCommand).resolves({});
-      const assignment = makeUserAssignment();
-
-      const result = await store.createUserAssignment(assignment);
-
-      expect(result).toMatchObject(assignment);
-
-      const putCalls = mockDynamoClient.commandCalls(PutCommand);
-      expect(putCalls).toHaveLength(1);
-      const input = putCalls[0]!.args[0].input;
-      expect(input.TableName).toBe(TABLE_NAME);
-      expect(input.ConditionExpression).toBe(
-        "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-      );
+  describe("single-row assignment lifecycle", () => {
+    it.each([
+      ["user", makeUserAssignment],
+      ["group", makeGroupAssignment],
+    ] as const)(
+      "writes each %s assignment state to the same key and fences stale transitions",
+      async (_type, makeAssignment) => {
+        mockDynamoClient.on(PutCommand).resolves({});
+        const assignment = makeAssignment();
+        delete assignment.accountId;
+        delete assignment.meta;
+        const active = await store.saveAssignmentState(assignment);
+        const archived = await store.saveAssignmentState(
+          { ...active, status: "INACTIVE" },
+          active,
+        );
+        expect(active.meta).toEqual({
+          createdTime: NOW,
+          lastEditTime: NOW,
+          schemaVersion: AssignmentSchemaVersion,
+        });
+        expect(archived.meta?.lastEditTime).toBe("2024-01-01T00:00:00.001Z");
+        expect(archived.meta?.schemaVersion).toBe(AssignmentSchemaVersion);
+        const retried = await store.saveAssignmentState(archived, archived);
+        expect(retried.meta?.lastEditTime).toBe("2024-01-01T00:00:00.002Z");
+        expect(retried.meta?.createdTime).toBe(active.meta?.createdTime);
+        const [first, second] = mockDynamoClient
+          .commandCalls(PutCommand)
+          .map((call) => call.args[0].input);
+        expect(first).toMatchObject({
+          TableName: TABLE_NAME,
+          ConditionExpression: "attribute_not_exists(pk)",
+          Item: {
+            pk: active.pk,
+            sk: active.sk,
+            principalType: active.principalType,
+            status: "ACTIVE",
+            meta: active.meta,
+          },
+        });
+        expect(first?.Item).not.toHaveProperty("accountId");
+        expect(second?.Item).toMatchObject({
+          pk: active.pk,
+          sk: active.sk,
+          status: "INACTIVE",
+        });
+        expect(second?.ExpressionAttributeValues).toMatchObject({
+          ":expected_meta": active.meta,
+        });
+        mockDynamoClient.on(PutCommand).rejects(
+          new ConditionalCheckFailedException({
+            $metadata: {},
+            message: "stale transition",
+          }),
+        );
+        await expect(
+          store.saveAssignmentState({ ...active, status: "INACTIVE" }, active),
+        ).rejects.toThrow("stale transition");
+      },
+    );
+    it.each([
+      new ConditionalCheckFailedException({
+        $metadata: {},
+        message: "assignment already exists",
+      }),
+      new Error("Network error"),
+    ])("propagates a first-write failure: $message", async (error) => {
+      mockDynamoClient.on(PutCommand).rejects(error);
+      await expect(
+        store.saveAssignmentState(makeUserAssignment()),
+      ).rejects.toBe(error);
     });
+    it("queries every page of the current lease for active, inactive and legacy cleanup rows", async () => {
+      const account = "111122223333";
+      const archived = makeGroupAssignment({
+        accountId: account,
+        status: "INACTIVE",
+      });
+      const legacy = makeUserAssignment({ accountId: undefined });
+      const active = makeUserAssignment({
+        accountId: account,
+        userId: VALID_UUID_2,
+        pk: userPk(VALID_UUID_2),
+      });
+      const cursor = { pk: "cursor", sk: "cursor", leaseId: VALID_UUID };
+      mockDynamoClient
+        .on(QueryCommand)
+        .resolvesOnce({ Items: [], LastEvaluatedKey: cursor })
+        .resolvesOnce({ Items: [archived, legacy, active] });
+      for (const row of [archived, legacy, active]) {
+        mockDynamoClient
+          .on(GetCommand, {
+            Key: { pk: row.pk, sk: row.sk },
+            ConsistentRead: true,
+          })
+          .resolves({ Item: row });
+      }
+      expect(await store.getCleanupAssignments(account, VALID_UUID)).toEqual([
+        archived,
+        legacy,
+        active,
+      ]);
+      const queries = mockDynamoClient.commandCalls(QueryCommand);
+      expect(queries).toHaveLength(2);
+      expect(queries[1]?.args[0].input).toMatchObject({
+        IndexName: "LeaseIndex",
+        ExclusiveStartKey: cursor,
+        KeyConditionExpression: "#leaseId = :leaseId",
+        FilterExpression:
+          "attribute_not_exists(#account) OR #account = :account",
+        ExpressionAttributeNames: {
+          "#leaseId": "leaseId",
+          "#account": "accountId",
+        },
+        ExpressionAttributeValues: {
+          ":leaseId": VALID_UUID,
+          ":account": account,
+        },
+      });
+      expect(queries[1]?.args[0].input.ConsistentRead).not.toBe(true);
+      expect(mockDynamoClient.commandCalls(ScanCommand)).toHaveLength(0);
+    });
+    it("does not read assignment history without a current lease", async () => {
+      expect(await store.getCleanupAssignments("111122223333")).toEqual([]);
+      expect(await store.hasRemainingCleanupAssignments("111122223333")).toBe(
+        false,
+      );
+      expect(mockDynamoClient.calls()).toHaveLength(0);
+    });
+    it("rejects an assignment from a different account if returned despite the index filter", async () => {
+      mockDynamoClient.on(QueryCommand).resolves({
+        Items: [makeGroupAssignment({ accountId: "444455556666" })],
+      });
+      await expect(
+        store.getCleanupAssignments("111122223333", VALID_UUID),
+      ).rejects.toThrow("different sandbox");
+    });
+    it("confirms final index hits by exact key before reporting remaining history", async () => {
+      const account = "111122223333";
+      const indexed = makeUserAssignment({
+        accountId: account,
+        status: "INACTIVE",
+      });
+      mockDynamoClient.on(QueryCommand).resolves({ Items: [indexed] });
+      mockDynamoClient
+        .on(GetCommand)
+        .resolvesOnce({})
+        .resolvesOnce({ Item: { ...indexed, accountId: "444455556666" } })
+        .resolvesOnce({ Item: { ...indexed, status: "ACTIVE" } })
+        .resolvesOnce({ Item: { ...indexed, accountId: undefined } });
+      expect(
+        await store.hasRemainingCleanupAssignments(account, VALID_UUID),
+      ).toBe(false);
+      expect(
+        await store.hasRemainingCleanupAssignments(account, VALID_UUID),
+      ).toBe(false);
+      expect(
+        await store.hasRemainingCleanupAssignments(account, VALID_UUID),
+      ).toBe(true);
+      expect(
+        await store.hasRemainingCleanupAssignments(account, VALID_UUID),
+      ).toBe(true);
+      for (const call of mockDynamoClient.commandCalls(GetCommand)) {
+        expect(call.args[0].input).toMatchObject({
+          TableName: TABLE_NAME,
+          Key: { pk: indexed.pk, sk: indexed.sk },
+          ConsistentRead: true,
+        });
+      }
+    });
+    it.each(["ACTIVE", "INACTIVE", "PENDING_GRANT"] as const)(
+      "uses the current base-table row for a %s candidate from the lease index",
+      async (status) => {
+        const accountId = "111122223333";
+        const indexed = makeUserAssignment({
+          accountId,
+          status,
+          sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
+          permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
+        });
+        const current = {
+          ...indexed,
+          status: status === "PENDING_GRANT" ? "ACTIVE" : "PENDING_GRANT",
+        };
+        mockDynamoClient.on(QueryCommand).resolves({ Items: [indexed] });
+        const read = mockDynamoClient.on(GetCommand, {
+          TableName: TABLE_NAME,
+          Key: { pk: indexed.pk, sk: indexed.sk },
+          ConsistentRead: true,
+        });
 
-    it("should throw ItemAlreadyExists on duplicate", async () => {
-      mockDynamoClient.on(PutCommand).rejects(
+        read.resolves({});
+        expect(
+          await store.getCleanupAssignments(accountId, VALID_UUID),
+        ).toEqual([]);
+
+        read.resolves({ Item: { ...indexed, accountId: "444455556666" } });
+        expect(
+          await store.getCleanupAssignments(accountId, VALID_UUID),
+        ).toEqual([]);
+
+        read.resolves({ Item: current });
+        expect(
+          await store.getCleanupAssignments(accountId, VALID_UUID),
+        ).toEqual([current]);
+      },
+    );
+    it.each(["INACTIVE", "PENDING_GRANT"])(
+      "hides %s rows from user, group, lease and metrics readers",
+      async (status) => {
+        const active = makeUserAssignment();
+        const inactive = makeUserAssignment({
+          status,
+          accountId: "111122223333",
+        });
+        mockDynamoClient
+          .on(QueryCommand)
+          .resolves({ Items: [active, inactive] });
+        expect(
+          (await store.getDirectAssignmentsForUser({ userId: VALID_UUID }))
+            .result,
+        ).toEqual([active]);
+        expect(
+          (await store.getAssignmentsForLease({ leaseId: VALID_UUID })).result,
+        ).toEqual([active]);
+        const tuple = {
+          principalId: VALID_UUID,
+          principalType: "USER" as const,
+          leaseId: VALID_UUID,
+        };
+        expect(await store.getAssignmentsForPrincipalAndLease(tuple)).toEqual([
+          active,
+        ]);
+        mockDynamoClient.on(QueryCommand).resolves({ Items: [inactive] });
+        expect(await store.findAssignment(tuple)).toBeUndefined();
+        mockDynamoClient.on(GetCommand).resolves({ Item: inactive });
+        expect(
+          (await store.getUserAssignment(VALID_UUID, VALID_UUID)).result,
+        ).toBeUndefined();
+        const group = makeGroupAssignment({
+          status,
+          accountId: "111122223333",
+        });
+        mockDynamoClient.on(GetCommand).resolves({ Item: group });
+        expect(
+          (await store.getGroupAssignment(VALID_UUID, VALID_UUID)).result,
+        ).toBeUndefined();
+        mockDynamoClient
+          .on(BatchGetCommand)
+          .resolves({ Responses: { [TABLE_NAME]: [group] } });
+        expect(
+          await store.batchGetGroupAssignments([
+            { groupId: VALID_UUID, sk: group.sk },
+          ]),
+        ).toEqual([]);
+        mockDynamoClient
+          .on(ScanCommand)
+          .resolves({ Items: [active, inactive] });
+        expect((await store.listAllAssignments({})).result).toEqual([active]);
+      },
+    );
+    it("does not purge a revision changed since the IDC sweep", async () => {
+      mockDynamoClient.on(DeleteCommand).rejects(
         new ConditionalCheckFailedException({
           $metadata: {},
-          message: "Condition not met",
+          message: "stale cleanup",
         }),
       );
-
       await expect(
-        store.createUserAssignment(makeUserAssignment()),
-      ).rejects.toThrow(ItemAlreadyExists);
-    });
-
-    it("should re-throw non-conditional errors", async () => {
-      mockDynamoClient.on(PutCommand).rejects(new Error("Network error"));
-
-      await expect(
-        store.createUserAssignment(makeUserAssignment()),
-      ).rejects.toThrow("Network error");
-    });
-
-    it("should exclude undefined optional fields from DynamoDB write", async () => {
-      mockDynamoClient.on(PutCommand).resolves({});
-      const assignment = makeUserAssignment();
-      delete (assignment as Record<string, unknown>)["accountId"];
-      delete (assignment as Record<string, unknown>)["statusMessage"];
-
-      await store.createUserAssignment(assignment);
-
-      const putCalls = mockDynamoClient.commandCalls(PutCommand);
-      const writtenItem = putCalls[0]!.args[0].input.Item;
-      expect(writtenItem).not.toHaveProperty("accountId");
-      expect(writtenItem).toHaveProperty(
-        "permissionSetArn",
-        BUILT_IN_PERMISSION_SET_ARN,
-      );
-      expect(writtenItem).not.toHaveProperty("statusMessage");
-    });
-  });
-
-  describe("createGroupAssignment", () => {
-    it("should create a group assignment with conditional write", async () => {
-      mockDynamoClient.on(PutCommand).resolves({});
-      const assignment = makeGroupAssignment();
-
-      const result = await store.createGroupAssignment(assignment);
-
-      expect(result).toMatchObject(assignment);
-
-      const putCalls = mockDynamoClient.commandCalls(PutCommand);
-      expect(putCalls).toHaveLength(1);
-      const input = putCalls[0]!.args[0].input;
-      expect(input.ConditionExpression).toBe(
-        "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-      );
-    });
-
-    it("should throw ItemAlreadyExists on duplicate", async () => {
-      mockDynamoClient.on(PutCommand).rejects(
-        new ConditionalCheckFailedException({
-          $metadata: {},
-          message: "Condition not met",
+        store.deleteAssignment({
+          principalId: VALID_UUID,
+          principalType: "GROUP",
+          sk: leaseSk(VALID_UUID),
+          expectedState: { meta: { schemaVersion: 3, lastEditTime: NOW } },
         }),
-      );
-
-      await expect(
-        store.createGroupAssignment(makeGroupAssignment()),
-      ).rejects.toThrow(ItemAlreadyExists);
-    });
-
-    it("should re-throw non-conditional errors", async () => {
-      mockDynamoClient.on(PutCommand).rejects(new Error("Network error"));
-
-      await expect(
-        store.createGroupAssignment(makeGroupAssignment()),
-      ).rejects.toThrow("Network error");
+      ).rejects.toThrow("stale cleanup");
+      expect(
+        mockDynamoClient.commandCalls(DeleteCommand)[0]?.args[0].input
+          .ExpressionAttributeValues,
+      ).toMatchObject({
+        ":expected_meta": { schemaVersion: 3, lastEditTime: NOW },
+      });
     });
   });
 
@@ -545,167 +733,27 @@ describe("DynamoPrincipalStore", () => {
 
       expect(result).toBeUndefined();
     });
-
-    it("deletes a matched record using its real tuple-keyed sort key", async () => {
-      const tuple = makeUserAssignment({
-        sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-      mockDynamoClient
-        .on(QueryCommand)
-        .resolves({ Items: [makeUserAssignment(), tuple] });
-      mockDynamoClient.on(DeleteCommand).resolves({ Attributes: tuple });
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-
-      expect(count).toBe(1);
-      expect(
-        mockDynamoClient.commandCalls(DeleteCommand)[0]!.args[0].input.Key,
-      ).toEqual({
-        pk: userPk(VALID_UUID),
-        sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-      });
-    });
-
-    it("deletes both explicit and legacy records for the built-in permission set", async () => {
-      const legacy = makeUserAssignment({ permissionSetArn: undefined });
-      const explicitBuiltIn = makeUserAssignment({
-        sk: assignmentSk(VALID_UUID, BUILT_IN_PERMISSION_SET_ID),
-        permissionSetArn: BUILT_IN_PERMISSION_SET_ARN,
-      });
-      mockDynamoClient
-        .on(QueryCommand)
-        .resolves({ Items: [legacy, explicitBuiltIn] });
-      mockDynamoClient
-        .on(DeleteCommand)
-        .resolvesOnce({ Attributes: explicitBuiltIn })
-        .resolvesOnce({ Attributes: legacy });
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-        permissionSetArn: BUILT_IN_PERMISSION_SET_ARN,
-        builtInPermissionSetArn: BUILT_IN_PERMISSION_SET_ARN,
-      });
-
-      expect(count).toBe(2);
-      expect(
-        mockDynamoClient
-          .commandCalls(DeleteCommand)
-          .map((call) => call.args[0].input.Key),
-      ).toEqual([
-        {
-          pk: userPk(VALID_UUID),
-          sk: assignmentSk(VALID_UUID, BUILT_IN_PERMISSION_SET_ID),
-        },
-        { pk: userPk(VALID_UUID), sk: leaseSk(VALID_UUID) },
-      ]);
-    });
-
-    it("deletes every assignment when the permission-set ARN is omitted", async () => {
-      const legacy = makeUserAssignment();
-      const tuple = makeUserAssignment({
-        sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-      mockDynamoClient.on(QueryCommand).resolves({ Items: [legacy, tuple] });
-      mockDynamoClient
-        .on(DeleteCommand)
-        .resolvesOnce({ Attributes: legacy })
-        .resolvesOnce({ Attributes: tuple });
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-      });
-
-      expect(count).toBe(2);
-      expect(
-        mockDynamoClient
-          .commandCalls(DeleteCommand)
-          .map((call) => call.args[0].input.Key),
-      ).toEqual([
-        { pk: userPk(VALID_UUID), sk: leaseSk(VALID_UUID) },
-        {
-          pk: userPk(VALID_UUID),
-          sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-        },
-      ]);
-    });
-
-    it("counts only assignments that were actually deleted", async () => {
-      const tuple = makeUserAssignment({
-        sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-      mockDynamoClient.on(QueryCommand).resolves({ Items: [tuple] });
-      mockDynamoClient.on(DeleteCommand).resolves({});
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-
-      expect(count).toBe(0);
-    });
-
-    it("does not delete an assignment that changed after it was queried", async () => {
-      const tuple = makeUserAssignment({
-        sk: assignmentSk(VALID_UUID, CUSTOM_PERMISSION_SET_ID),
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-      mockDynamoClient.on(QueryCommand).resolves({ Items: [tuple] });
-      mockDynamoClient.on(DeleteCommand).rejects(
-        new ConditionalCheckFailedException({
-          $metadata: {},
-          message: "Assignment changed",
-        }),
-      );
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-
-      expect(count).toBe(0);
-      expect(
-        mockDynamoClient.commandCalls(DeleteCommand)[0]!.args[0].input,
-      ).toMatchObject({
-        ConditionExpression: "#meta.#lastEditTime = :expectedLastEditTime",
-        ExpressionAttributeValues: {
-          ":expectedLastEditTime": NOW,
-        },
-      });
-    });
-
-    it("does not delete a legacy record when targeting a custom permission set without the built-in ARN", async () => {
-      const legacy = makeUserAssignment({ permissionSetArn: undefined });
-      mockDynamoClient.on(QueryCommand).resolves({ Items: [legacy] });
-
-      const count = await store.deleteAssignmentsByLeasePrincipal({
-        principalId: VALID_UUID,
-        principalType: "USER",
-        leaseId: VALID_UUID,
-        permissionSetArn: CUSTOM_PERMISSION_SET_ARN,
-      });
-
-      expect(count).toBe(0);
-      expect(mockDynamoClient.commandCalls(DeleteCommand)).toHaveLength(0);
-    });
   });
 
   describe("getAssignmentsForLease (LeaseIndex GSI)", () => {
+    it("reads beyond a page containing only inactive assignments in all-pages mode", async () => {
+      const hidden = makeUserAssignment({ status: "INACTIVE" });
+      const active = makeGroupAssignment({ status: "ACTIVE" });
+      const key = { leaseId: VALID_UUID, pk: hidden.pk, sk: hidden.sk };
+      mockDynamoClient
+        .on(QueryCommand)
+        .resolvesOnce({ Items: [hidden], LastEvaluatedKey: key })
+        .resolvesOnce({ Items: [active] });
+      const page = await store.getAssignmentsForLease({
+        leaseId: VALID_UUID,
+        allPages: true,
+      });
+      expect(page).toEqual({ result: [active], nextPageIdentifier: null });
+      expect(
+        mockDynamoClient.commandCalls(QueryCommand)[1]?.args[0].input
+          .ExclusiveStartKey,
+      ).toEqual(key);
+    });
     it("should query LeaseIndex GSI with leaseId", async () => {
       const userItem = makeUserAssignment();
       const groupItem = makeGroupAssignment();

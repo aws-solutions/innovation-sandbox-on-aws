@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 export {
   acquireAssignmentProcessingLock,
   assignmentProcessingLockFromTransition,
@@ -18,6 +19,7 @@ export {
   validateAssignmentCount,
 } from "./lease-assignment.service.js";
 export {
+  AssignmentGrantDeniedError,
   IneligibleAssignmentPrincipalError,
   IneligibleLeaseOwnerError,
   InvalidDirectLeasePageIdentifierError,

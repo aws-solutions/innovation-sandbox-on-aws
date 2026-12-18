@@ -28,6 +28,8 @@ import { IdcPrincipalIdSchema } from "@amzn/innovation-sandbox-shared/types/prin
 import {
   COGNITO_IDC_USER_ID_CLAIM,
   COGNITO_ISB_ROLES_CLAIM,
+  getHighestRole,
+  type IsbRole,
   parseRolesClaim,
   resolveEmailFromClaims,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
@@ -87,17 +89,6 @@ function getVerifier(env: ConnectLambdaEnvironment) {
   return _verifier;
 }
 
-/** Extracts the first ISB role from the `custom:isb_roles` JWT claim. Admin > Manager > User. */
-function extractRole(rolesClaim: unknown): "Admin" | "Manager" | "User" | null {
-  const roles = parseRolesClaim(
-    typeof rolesClaim === "string" ? rolesClaim : undefined,
-  );
-  for (const candidate of ["Admin", "Manager", "User"] as const) {
-    if (roles.includes(candidate)) return candidate;
-  }
-  return null;
-}
-
 /** Returns a positive integer ≤ AGENT_PROTOCOL_VERSION, or 1 as default. */
 function parseProtocolVersion(raw: string | undefined): number {
   if (raw === undefined || raw === "") return 1;
@@ -114,7 +105,7 @@ function parseProtocolVersion(raw: string | undefined): number {
 
 interface ConnectIdentity {
   email: string;
-  role: "Admin" | "Manager" | "User";
+  role: IsbRole;
   actorId: string;
   userId: string;
 }
@@ -151,11 +142,14 @@ async function verifyAndExtractIdentity(
     });
   }
 
-  const role = extractRole(claims[COGNITO_ISB_ROLES_CLAIM]);
+  const rolesClaim = claims[COGNITO_ISB_ROLES_CLAIM];
+  const role = getHighestRole(
+    parseRolesClaim(typeof rolesClaim === "string" ? rolesClaim : undefined),
+  );
   if (!role) {
     throw new ConnectUnauthorizedError(
       "JWT has no recognised ISB role in custom:isb_roles",
-      { connectionId, rolesClaim: claims[COGNITO_ISB_ROLES_CLAIM] },
+      { connectionId, rolesClaim },
     );
   }
 

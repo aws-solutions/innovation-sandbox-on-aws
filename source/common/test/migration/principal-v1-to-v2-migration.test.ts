@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { expect, test } from "vitest";
 
 import {
@@ -42,11 +43,15 @@ const storedV1GroupAssignment = {
   meta,
 };
 
-test("stored v1 principal assignments parse unchanged under v2 schemas", () => {
-  expect(PersistedUserAssignmentSchema.parse(storedV1UserAssignment)).toEqual(
-    storedV1UserAssignment,
-  );
+test("stored v1 user and group assignments retain their fields and default to ACTIVE", () => {
+  expect(PersistedUserAssignmentSchema.parse(storedV1UserAssignment)).toEqual({
+    ...storedV1UserAssignment,
+    status: "ACTIVE",
+  });
   expect(PersistedGroupAssignmentSchema.parse(storedV1GroupAssignment)).toEqual(
-    storedV1GroupAssignment,
+    {
+      ...storedV1GroupAssignment,
+      status: "ACTIVE",
+    },
   );
 });

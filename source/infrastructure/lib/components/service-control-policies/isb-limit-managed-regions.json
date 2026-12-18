@@ -4,11 +4,34 @@
     {
       "Sid": "DenyRegionAccess",
       "Effect": "Deny",
-      "Action": ["*"],
+      "NotAction": ["iam:*", "sts:*", "cloudfront:*", "route53:*", "budgets:*"],
       "Resource": ["*"],
       "Condition": {
         "StringNotEquals": {
           "aws:RequestedRegion": ["${isbManagedRegions}"]
+        },
+        "ArnNotLike": {
+          "aws:PrincipalARN": [
+            "arn:aws:iam::*:role/InnovationSandbox-${namespace}*",
+            "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_${namespace}_IsbAdmins*",
+            "arn:aws:iam::*:role/stacksets-exec-*",
+            "arn:aws:iam::*:role/AWSControlTowerExecution",
+            "${additionalPrincipalExceptions}"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyGlobalServicesOutsideGlobalRegion",
+      "Effect": "Deny",
+      "Action": ["iam:*", "sts:*", "cloudfront:*", "route53:*", "budgets:*"],
+      "Resource": ["*"],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": ["${isbManagedRegions}"]
+        },
+        "StringNotEqualsIgnoreCase": {
+          "aws:RequestedRegion": ["us-east-1"]
         },
         "ArnNotLike": {
           "aws:PrincipalARN": [

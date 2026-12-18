@@ -338,6 +338,7 @@ describe("validateLeaseCompliesWithGlobalConfig", () => {
       },
     );
     const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Active",
       allowOwnerToShareLease: false,
       maxSpend: 50,
       startDate: "2026-10-01T00:00:00.000Z",
@@ -365,6 +366,34 @@ describe("validateLeaseCompliesWithGlobalConfig", () => {
         previous: previousWithDuration,
       }),
     ).toThrow(/A duration must be provided/);
+  });
+
+  it("uses a Provisioning lease's stored duration, since publish sets the expiration from it", () => {
+    const previous = generateSchemaData(PersistedMonitoredLeaseSchema, {
+      status: "Provisioning",
+      allowOwnerToShareLease: false,
+      maxSpend: 50,
+      startDate: "2026-10-01T00:00:00.000Z",
+      expirationDate: undefined,
+      leaseDurationInHours: 24,
+      sandboxSpacesEnabled: false,
+    });
+    const config = mockGlobalConfig();
+    config.leases.maxBudget = 500;
+    config.leases.maxDurationHours = 48;
+    config.leases.requireMaxBudget = false;
+    config.leases.requireMaxDuration = true;
+
+    expect(() =>
+      validateLeaseCompliesWithGlobalConfig(
+        { ...previous, leaseDurationInHours: 72 },
+        config,
+        { previous },
+      ),
+    ).toThrow("Duration cannot be greater than the global max duration (48).");
+    expect(() =>
+      validateLeaseCompliesWithGlobalConfig(previous, config, { previous }),
+    ).not.toThrow();
   });
 
   it("allows an unchanged sharing-enabled lease while the global gate is off", () => {

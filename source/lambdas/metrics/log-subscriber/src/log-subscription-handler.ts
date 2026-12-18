@@ -142,8 +142,9 @@ function extractAwsMetric(
     case "DeploymentSummary":
       return {
         event_name: "DeploymentSummary",
-        context_version: 5,
+        context_version: 6,
         context: {
+          deploymentMethod: log.deploymentMethod,
           numM2mClients: log.numM2mClients,
           numLeaseTemplates: log.numLeaseTemplates,
           numLeaseTemplatesWithBlueprint: log.numLeaseTemplatesWithBlueprint,
@@ -176,6 +177,7 @@ function extractAwsMetric(
           allowUserLeaseTermination: log.config.allowUserLeaseTermination,
           leaseRequestWindowHours: log.config.leaseRequestWindowHours,
           maxLeaseRequestsPerWindow: log.config.maxLeaseRequestsPerWindow,
+          isbManagedRegions: log.isbManagedRegions,
           // SCP customization metrics
           additionalAllowedServicesList: log.additionalAllowedServicesList,
           bedrockInferenceProfilePatternsList:

@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-18
+
+### Added
+
+- The user menu shows the signed-in user's highest Innovation Sandbox role beside their email address ([#220](https://github.com/aws-solutions/innovation-sandbox-on-aws/issues/220), [#221](https://github.com/aws-solutions/innovation-sandbox-on-aws/pull/221) @henriqueribeiro)
+
+### Fixed
+
+- Allowed IAM, STS, CloudFront, Route 53 and AWS Budgets operations in `us-east-1` when it is not an Innovation Sandbox managed Region
+- Scheduled catalog refreshes now find registered permission sets when IAM Identity Center uses a delegated administrator.
+- Sandbox account cleanup now checks only the built-in user permission set and custom permission sets recorded for the account’s current lease, preserving assignments on other permission sets
+- Lease updates keep the stored lease duration in step with the expiration date, so changing or removing an expiration no longer breaks termination, freezes or cost history
+- Set a finite retention period on the Sandbox Spaces log groups (WebSocket access and execution logs, AgentCore runtime logs) and added them to the log archive
+- Prevented AWS services from using the solution's KMS key on behalf of other AWS accounts
+- Scoped the account cleanup function's durable execution permissions to its own executions
+- Public source checkouts can run the API-model tests and the open-source build command without internal build files ([#218](https://github.com/aws-solutions/innovation-sandbox-on-aws/issues/218), [#219](https://github.com/aws-solutions/innovation-sandbox-on-aws/pull/219) @henriqueribeiro)
+
+### Security
+
+- Refreshed the pinned Amazon Linux 2023 minimal base images for account cleanup and the Sandbox Spaces agent runtime
+
 ## [1.4.1] - 2026-12-10
 
 ### Fixed

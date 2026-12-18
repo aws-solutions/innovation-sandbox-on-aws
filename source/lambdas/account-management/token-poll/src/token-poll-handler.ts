@@ -765,8 +765,6 @@ async function recordMaxSpendBreach(
         ttl: calculateCostHistoryTtl({
           retentionDays: services.retentionDays,
           expirationDate: lease.expirationDate,
-          startDate: lease.startDate,
-          leaseDurationInHours: lease.leaseDurationInHours,
         }),
       },
       { costHistoryStore: services.costHistoryStore, logger },
@@ -847,8 +845,6 @@ async function raiseBreaches(
         ttl: calculateCostHistoryTtl({
           retentionDays: services.retentionDays,
           expirationDate: lease.expirationDate,
-          startDate: lease.startDate,
-          leaseDurationInHours: lease.leaseDurationInHours,
         }),
       },
       { costHistoryStore: services.costHistoryStore },
@@ -1016,8 +1012,6 @@ async function appendTokenRow(
     ttl: calculateCostHistoryTtl({
       retentionDays: services.retentionDays,
       expirationDate: lease.expirationDate,
-      startDate: lease.startDate,
-      leaseDurationInHours: lease.leaseDurationInHours,
     }),
   });
 }

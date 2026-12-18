@@ -1,10 +1,51 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
 import { DateTime } from "luxon";
 import { z } from "zod";
 
+import type {
+  FreezeLeaseServerInput,
+  FreezeLeaseServerOutput,
+  GetLeaseAssignmentsServerInput,
+  GetLeaseAssignmentsServerOutput,
+  GetLeaseBedrockTokenHistoryServerInput,
+  GetLeaseBedrockTokenHistoryServerOutput,
+  GetLeaseBreachHistoryServerInput,
+  GetLeaseBreachHistoryServerOutput,
+  GetLeaseCostHistoryServerInput,
+  GetLeaseCostHistoryServerOutput,
+  GetLeaseCostSummaryServerInput,
+  GetLeaseCostSummaryServerOutput,
+  GetLeaseServerInput,
+  GetLeaseServerOutput,
+  LeasesApiService,
+  ListLeasesServerInput,
+  ListLeasesServerOutput,
+  ListSharedLeasesServerInput,
+  ListSharedLeasesServerOutput,
+  RequestLeaseServerInput,
+  RequestLeaseServerOutput,
+  ReviewLeaseServerInput,
+  ReviewLeaseServerOutput,
+  BreachEntry as SmithyBreachEntry,
+  BreachInsight as SmithyBreachInsight,
+  CostHistoryCurrent as SmithyCostHistoryCurrent,
+  CostHistoryResultRow as SmithyCostHistoryResultRow,
+  CurrentServiceEntry as SmithyCurrentServiceEntry,
+  TokenSeriesRow as SmithyTokenSeriesRow,
+  TerminateLeaseServerInput,
+  TerminateLeaseServerOutput,
+  UnfreezeLeaseServerInput,
+  UnfreezeLeaseServerOutput,
+  UpdateLeaseAssignmentsServerInput,
+  UpdateLeaseAssignmentsServerOutput,
+  UpdateLeaseServerInput,
+  UpdateLeaseServerOutput,
+} from "@amzn/innovation-sandbox-api-server/leases";
+import { JSendStatus } from "@amzn/innovation-sandbox-api-server/leases";
 import {
   base64DecodeCompositeKey,
   base64EncodeCompositeKey,
@@ -31,6 +72,7 @@ import { LeaseTemplateStore } from "@amzn/innovation-sandbox-commons/data/lease-
 import { PersistedLeaseTemplate } from "@amzn/innovation-sandbox-commons/data/lease-template/lease-template.js";
 import {
   type PersistedMonitoredLease,
+  leaseDurationFromDates,
   PersistedLease,
   PersistedLeaseSchema,
   PersistedMonitoredLeaseSchema,
@@ -152,47 +194,6 @@ import {
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
 import { findDisallowedGroupAssignments } from "@amzn/innovation-sandbox-shared/utils/group-assignment-policy.js";
 import { isLeaseOwnerOrDirectAssignee } from "@amzn/innovation-sandbox-shared/utils/lease-access.js";
-
-import type {
-  FreezeLeaseServerInput,
-  FreezeLeaseServerOutput,
-  GetLeaseAssignmentsServerInput,
-  GetLeaseAssignmentsServerOutput,
-  GetLeaseBedrockTokenHistoryServerInput,
-  GetLeaseBedrockTokenHistoryServerOutput,
-  GetLeaseBreachHistoryServerInput,
-  GetLeaseBreachHistoryServerOutput,
-  GetLeaseCostHistoryServerInput,
-  GetLeaseCostHistoryServerOutput,
-  GetLeaseCostSummaryServerInput,
-  GetLeaseCostSummaryServerOutput,
-  GetLeaseServerInput,
-  GetLeaseServerOutput,
-  LeasesApiService,
-  ListLeasesServerInput,
-  ListLeasesServerOutput,
-  ListSharedLeasesServerInput,
-  ListSharedLeasesServerOutput,
-  RequestLeaseServerInput,
-  RequestLeaseServerOutput,
-  ReviewLeaseServerInput,
-  ReviewLeaseServerOutput,
-  BreachEntry as SmithyBreachEntry,
-  BreachInsight as SmithyBreachInsight,
-  CostHistoryCurrent as SmithyCostHistoryCurrent,
-  CostHistoryResultRow as SmithyCostHistoryResultRow,
-  CurrentServiceEntry as SmithyCurrentServiceEntry,
-  TokenSeriesRow as SmithyTokenSeriesRow,
-  TerminateLeaseServerInput,
-  TerminateLeaseServerOutput,
-  UnfreezeLeaseServerInput,
-  UnfreezeLeaseServerOutput,
-  UpdateLeaseAssignmentsServerInput,
-  UpdateLeaseAssignmentsServerOutput,
-  UpdateLeaseServerInput,
-  UpdateLeaseServerOutput,
-} from "@amzn/innovation-sandbox-api-server/leases";
-import { JSendStatus } from "@amzn/innovation-sandbox-api-server/leases";
 
 export type LeasesSmithyContext = IsbSmithyContext<LeaseLambdaEnvironment>;
 
@@ -456,6 +457,59 @@ function leaseUpdatesFromPatch(
   return updates;
 }
 
+/** Keeps the stored duration in step with an expiration the patch sends. */
+function durationUpdatesFromPatch(
+  patch: LeasePatch,
+  lease: PersistedMonitoredLease,
+): Partial<PersistedMonitoredLease> {
+  if (!Object.hasOwn(patch, "expirationDate")) {
+    return {};
+  }
+  if (patch.expirationDate === null) {
+    // Thresholds count down to the expiration, so they go with it unless the
+    // caller sent them.
+    if (Object.hasOwn(patch, "durationThresholds")) {
+      return { leaseDurationInHours: undefined };
+    }
+    return { leaseDurationInHours: undefined, durationThresholds: [] };
+  }
+  // A Provisioning lease's start is a placeholder: publish applies this
+  // duration from the publish time, so the sent date is not kept as is.
+  return {
+    leaseDurationInHours: leaseDurationFromDates(
+      lease.startDate,
+      patch.expirationDate,
+    ),
+  };
+}
+
+/**
+ * Rejects duration thresholds that could never fire: thresholds on a lease with
+ * no duration, or at or above the duration. A Provisioning lease's duration is
+ * the stored one, which publish applies.
+ */
+function assertDurationThresholdsFitLease(
+  lease: PersistedMonitoredLease,
+): void {
+  const thresholds = lease.durationThresholds ?? [];
+  if (thresholds.length === 0) {
+    return;
+  }
+  const durationInHours =
+    lease.status === "Provisioning"
+      ? lease.leaseDurationInHours
+      : leaseDurationFromDates(lease.startDate, lease.expirationDate);
+  if (durationInHours === undefined) {
+    throw jsendError(400, "durationThresholds require an expirationDate.");
+  }
+  if (thresholds.some((t) => t.hoursRemaining >= durationInHours)) {
+    throw jsendError(
+      400,
+      "durationThresholds hoursRemaining must be less than the lease duration.",
+    );
+  }
+}
+
 function assertLeaseCanBeUpdated(
   lease: PersistedLease,
 ): asserts lease is PersistedMonitoredLease {
@@ -570,6 +624,15 @@ async function validateLeaseUpdate(props: {
 }): Promise<void> {
   const { updatedLease, existingLease, patch, globalConfig, env, logger } =
     props;
+  // Checked only where this patch sends a date, so stored dates never block an
+  // unrelated edit.
+  if (
+    typeof patch.expirationDate === "string" &&
+    parseDatetime(patch.expirationDate).toMillis() <=
+      parseDatetime(existingLease.startDate).toMillis()
+  ) {
+    throw jsendError(400, "expirationDate must be after the lease start date.");
+  }
   if (
     Object.hasOwn(patch, "sandboxSpacesEnabled") ||
     Object.hasOwn(patch, "bedrockTokenMonitoringEnabled")
@@ -618,6 +681,14 @@ async function validateLeaseUpdate(props: {
     );
   } catch (error) {
     throwValidationErrorAs400(error);
+  }
+  // Checked only where this patch sends the expiration or the thresholds, so
+  // stored thresholds never block an unrelated edit.
+  if (
+    Object.hasOwn(patch, "expirationDate") ||
+    Object.hasOwn(patch, "durationThresholds")
+  ) {
+    assertDurationThresholdsFitLease(updatedLease);
   }
 
   if ("allowedModelIds" in patch || "defaultModelId" in patch) {
@@ -1477,13 +1548,16 @@ function getLeaseAssignments(_logger: Logger) {
       });
     }
 
-    const assignments = await principalStore.getAssignmentsForLease({
-      leaseId: lease.uuid,
-    });
+    const { result: assignments, error } =
+      await principalStore.getAssignmentsForLease({
+        leaseId: lease.uuid,
+        allPages: true,
+      });
+    if (error) throw new Error(error);
     const permissionSetContext = await getPermissionSetContext(env);
     const assignmentProjection = deriveAssignmentProjection({
       lease,
-      assignments: assignments.result,
+      assignments,
       builtInPermissionSetArn:
         permissionSetContext.idcConfig.userPermissionSetArn,
     });
@@ -2239,7 +2313,11 @@ function updateLease(logger: Logger) {
 
     const permissionSetPatch = await applyPermissionSetPatch({
       existingLease,
-      updatedLease: { ...existingLease, ...leaseUpdates },
+      updatedLease: {
+        ...existingLease,
+        ...leaseUpdates,
+        ...durationUpdatesFromPatch(leasePatch, existingLease),
+      },
       patch: leasePatch,
       env,
     });

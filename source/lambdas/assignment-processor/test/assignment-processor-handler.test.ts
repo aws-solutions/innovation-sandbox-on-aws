@@ -1,5 +1,17 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
+import { Logger } from "@aws-lambda-powertools/logger";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
 import {
   PersistedMonitoredLease,
   PersistedMonitoredLeaseSchema,
@@ -15,16 +27,6 @@ import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/genera
 import { mockContext } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
 import { bulkStubEnv } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
 import { permissionSetIdFromArn } from "@amzn/innovation-sandbox-shared/types/permission-set.js";
-import { Logger } from "@aws-lambda-powertools/logger";
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
 
 const testEnv = generateSchemaData(AssignmentProcessorEnvironmentSchema);
 const testContext = mockContext(testEnv);
@@ -93,6 +95,7 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockLeaseStoreReleaseLock.mockResolvedValue(undefined);
   mockIdcConfigGet.mockResolvedValue({
     userPermissionSetArn: TEST_BUILT_IN_PERMISSION_SET_ARN,
   });
@@ -149,6 +152,7 @@ function createUserAssignmentRecord(
       ? undefined
       : permissionSetIdFromArn(permissionSetArn);
   return generateSchemaData(PersistedUserAssignmentSchema, {
+    status: "ACTIVE",
     pk: `user#${userId}`,
     sk: assignmentSk(leaseId, permissionSetId),
     userId,
@@ -173,6 +177,7 @@ function createGroupAssignmentRecord(
       ? undefined
       : permissionSetIdFromArn(permissionSetArn);
   return generateSchemaData(PersistedGroupAssignmentSchema, {
+    status: "ACTIVE",
     pk: `group#${groupId}`,
     sk: assignmentSk(leaseId, permissionSetId),
     groupId,
@@ -257,6 +262,7 @@ describe("FAN_OUT action", () => {
       preExistingPrincipals: expect.any(Array),
     });
     expect(result.workItems).toHaveLength(2);
+    expect(mockLeaseStoreReleaseLock).not.toHaveBeenCalled();
     // Omitted assignment ARNs resolve to the persisted lease default without
     // loading IDC configuration.
     expect(mockIdcConfigGet).not.toHaveBeenCalled();
@@ -305,6 +311,58 @@ describe("FAN_OUT action", () => {
       ]),
     );
   });
+
+  it.each(["UPDATE", "PUBLISH", "UNFREEZE"])(
+    "releases only its own %s lock when fan-out cannot read the full assignment list",
+    async (intent) => {
+      mockLeaseStoreGet.mockResolvedValue(monitoredLeaseResult({}));
+      mockPrincipalStoreGetAssignmentsForLease.mockResolvedValue({
+        result: [createUserAssignmentRecord(TEST_USER_ID, TEST_LEASE_ID)],
+        error: "Invalid assignment record",
+      });
+
+      await expect(
+        handler(createFanOutInput({ intent }), testContext),
+      ).rejects.toThrow("Invalid assignment record");
+      expect(mockLeaseStoreReleaseLock).toHaveBeenCalledExactlyOnceWith({
+        leaseId: TEST_LEASE_ID,
+        userEmail: TEST_OWNER_EMAIL,
+        ownerId: TEST_LOCK_OWNER_ID,
+      });
+      expect(mockEventBridgeSendIsbEvents).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves the fan-out failure when the update no longer owns the lock", async () => {
+    mockLeaseStoreGet.mockResolvedValue(monitoredLeaseResult({}));
+    mockPrincipalStoreGetAssignmentsForLease.mockRejectedValueOnce(
+      new Error("Assignment query failed"),
+    );
+    mockLeaseStoreReleaseLock.mockRejectedValueOnce(
+      new Error("Lock owner changed"),
+    );
+
+    await expect(handler(createFanOutInput(), testContext)).rejects.toThrow(
+      "Assignment query failed",
+    );
+    expect(mockLeaseStoreReleaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["FREEZE", "TERMINATE"])(
+    "preserves the %s lock when fan-out fails",
+    async (intent) => {
+      mockLeaseStoreGet.mockResolvedValue(monitoredLeaseResult({}));
+      mockPrincipalStoreGetAssignmentsForLease.mockResolvedValue({
+        result: [],
+        error: "Invalid assignment record",
+      });
+
+      await expect(
+        handler(createFanOutInput({ intent }), testContext),
+      ).rejects.toThrow("Invalid assignment record");
+      expect(mockLeaseStoreReleaseLock).not.toHaveBeenCalled();
+    },
+  );
 
   it("should return empty workItems when lease not found", async () => {
     mockLeaseStoreGet.mockResolvedValue({ result: null });

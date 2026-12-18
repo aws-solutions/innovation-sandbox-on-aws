@@ -1,16 +1,29 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Logger } from "@aws-lambda-powertools/logger";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupAccountAccess } from "@amzn/innovation-sandbox-durable-cleanup-orchestration/steps/cleanup-account-access.js";
 import type { CleanupContext } from "@amzn/innovation-sandbox-durable-cleanup-orchestration/steps/types.js";
 
 // Mock external dependencies
+vi.mock("../../src/steps/pending-account-grants.js", () => ({
+  hasPendingAccountGrants: vi.fn(),
+}));
+
+import type { PersistedAssignment } from "@amzn/innovation-sandbox-commons/data/principal/principal.js";
+import { IsbServices } from "@amzn/innovation-sandbox-commons/isb-services/index.js";
+import { processAssignment } from "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js";
+import { IsbClients } from "@amzn/innovation-sandbox-commons/sdk-clients/index.js";
+
+import { hasPendingAccountGrants } from "../../src/steps/pending-account-grants.js";
+
 const mockSsoAdminSend = vi.fn();
 const mockGetIdcConfig = vi.fn();
 const mockListPermissionSetsProvisionedToAccount = vi.fn();
-const mockGetAssignmentsForLease = vi.fn();
+const mockGetCleanupAssignments = vi.fn();
+const mockHasRemainingCleanupAssignments = vi.fn();
 const mockDeleteAssignment = vi.fn().mockResolvedValue(true);
 
 vi.mock("@amzn/innovation-sandbox-commons/isb-services/index.js", () => ({
@@ -21,7 +34,8 @@ vi.mock("@amzn/innovation-sandbox-commons/isb-services/index.js", () => ({
         mockListPermissionSetsProvisionedToAccount,
     }),
     principalStore: () => ({
-      getAssignmentsForLease: mockGetAssignmentsForLease,
+      getCleanupAssignments: mockGetCleanupAssignments,
+      hasRemainingCleanupAssignments: mockHasRemainingCleanupAssignments,
       deleteAssignment: mockDeleteAssignment,
     }),
   },
@@ -71,10 +85,12 @@ vi.mock("exponential-backoff", () => ({
 }));
 
 import {
+  CreateAccountAssignmentCommand,
   DeleteAccountAssignmentCommand,
   DescribeAccountAssignmentDeletionStatusCommand,
   ListAccountAssignmentsCommandInput,
   paginateListAccountAssignments,
+  ResourceNotFoundException,
   SSOAdminPaginationConfiguration,
 } from "@aws-sdk/client-sso-admin";
 
@@ -96,6 +112,7 @@ const TEST_LEASE_ID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
 
 function createMockContext(
   overrides?: Partial<CleanupContext>,
+  leaseId: string | null = TEST_LEASE_ID,
 ): CleanupContext {
   const logger = {
     info: vi.fn(),
@@ -120,9 +137,14 @@ function createMockContext(
     cleanupReason: "LEASE_TERMINATION",
     executionStartTime: "2024-06-01T12:00:00.000Z",
     accountStore: {
-      get: vi
-        .fn()
-        .mockResolvedValue({ result: { awsAccountId: TEST_ACCOUNT_ID } }),
+      get: vi.fn().mockResolvedValue({
+        result: {
+          awsAccountId: TEST_ACCOUNT_ID,
+          currentLease: leaseId
+            ? { leaseId, ownerEmail: "owner@example.com" }
+            : undefined,
+        },
+      }),
     } as unknown as CleanupContext["accountStore"],
     eventBridge: {} as CleanupContext["eventBridge"],
     organizationsTaggingService:
@@ -164,6 +186,10 @@ function mockSuccessfulDeletionLifecycle() {
 describe("cleanupAccountAccess()", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSsoAdminSend.mockReset();
+    vi.mocked(hasPendingAccountGrants).mockResolvedValue(false);
+    mockGetCleanupAssignments.mockResolvedValue([]);
+    mockHasRemainingCleanupAssignments.mockResolvedValue(false);
 
     mockGetIdcConfig.mockResolvedValue({
       ssoInstanceArn: TEST_INSTANCE_ARN,
@@ -177,15 +203,10 @@ describe("cleanupAccountAccess()", () => {
     mockListPermissionSetsProvisionedToAccount.mockResolvedValue([
       TEST_PERMISSION_SET_ARN,
     ]);
-
-    mockGetAssignmentsForLease.mockResolvedValue({
-      result: [],
-      nextPageIdentifier: null,
-    });
   });
 
   it("returns zero counts when no IDC assignments exist and no leaseId on account", async () => {
-    const ctx = createMockContext();
+    const ctx = createMockContext(undefined, null);
     setupPaginator([{ AccountAssignments: [] }]);
 
     const result = await cleanupAccountAccess(ctx);
@@ -197,13 +218,266 @@ describe("cleanupAccountAccess()", () => {
       principalRecordsDeleted: 0,
       failed: false,
     });
-    expect(mockListPermissionSetsProvisionedToAccount).toHaveBeenCalledWith(
-      TEST_ACCOUNT_ID,
-    );
+    expect(mockListPermissionSetsProvisionedToAccount).not.toHaveBeenCalled();
   });
 
-  it("deletes assignments across every permission set provisioned to the account", async () => {
+  const pendingGrant = {
+    leaseId: TEST_LEASE_ID,
+    accountId: TEST_ACCOUNT_ID,
+    userId: "lease-user",
+    pk: "user#lease-user",
+    sk: "key",
+    principalType: "USER",
+    permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+    status: "PENDING_GRANT",
+    meta: { lastEditTime: "2024-01-01T00:00:00.000Z" },
+  };
+  it.each(["PENDING_GRANT", "INACTIVE"])(
+    "retains %s history on an incomplete IDC principal and revokes identified assignments",
+    async (status) => {
+      mockGetCleanupAssignments.mockResolvedValue([
+        { ...pendingGrant, status },
+      ]);
+      setupPaginators({
+        [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+          {
+            AccountAssignments: [
+              { PrincipalType: "GROUP" },
+              { PrincipalId: "lease-user", PrincipalType: "USER" },
+            ],
+          },
+        ],
+      });
+      mockSuccessfulDeletionLifecycle();
+      await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+        "1/2 IDC assignment deletions failed",
+      );
+      const deletes = mockSsoAdminSend.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof DeleteAccountAssignmentCommand);
+      expect(deletes.map((command) => command.input)).toEqual([
+        expect.objectContaining({
+          PrincipalId: "lease-user",
+          PrincipalType: "USER",
+        }),
+      ]);
+      expect(mockDeleteAssignment).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "reconciles only the exact uncertain grant at termination (present=%s)",
+    async (present) => {
+      mockGetCleanupAssignments.mockResolvedValue([pendingGrant]);
+      setupPaginators({
+        [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+          {
+            AccountAssignments: [
+              { PrincipalId: "lease-user", PrincipalType: "GROUP" },
+              { PrincipalId: "outside", PrincipalType: "USER" },
+              ...(present
+                ? [{ PrincipalId: "lease-user", PrincipalType: "USER" }]
+                : []),
+            ],
+          },
+        ],
+      });
+      mockSuccessfulDeletionLifecycle();
+      const result = await cleanupAccountAccess(createMockContext());
+      expect(result.assignmentsDeleted).toBe(present ? 1 : 0);
+      expect(mockDeleteAssignment).toHaveBeenCalledOnce();
+      const deletes = mockSsoAdminSend.mock.calls
+        .map(([cmd]) => cmd)
+        .filter((cmd) => cmd instanceof DeleteAccountAssignmentCommand);
+      if (present)
+        expect(deletes[0]!.input).toMatchObject({
+          TargetId: TEST_ACCOUNT_ID,
+          PrincipalType: "USER",
+          PrincipalId: "lease-user",
+          PermissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+        });
+      expect(hasPendingAccountGrants).toHaveBeenCalledOnce();
+    },
+  );
+  it.each([true, false])(
+    "a recorded grant scopes the set even when a pending row is listed first=%s",
+    async (pendingFirst) => {
+      const history = {
+        ...pendingGrant,
+        pk: "user#other-user",
+        userId: "other-user",
+        status: "INACTIVE",
+      };
+      mockGetCleanupAssignments.mockResolvedValue(
+        pendingFirst ? [pendingGrant, history] : [history, pendingGrant],
+      );
+      setupPaginators({
+        [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+          {
+            AccountAssignments: [
+              { PrincipalId: "out-of-band", PrincipalType: "GROUP" },
+            ],
+          },
+        ],
+      });
+      mockSuccessfulDeletionLifecycle();
+      expect(
+        (await cleanupAccountAccess(createMockContext())).assignmentsDeleted,
+      ).toBe(1);
+    },
+  );
+
+  it("retains the pending group row when its exact assignment cannot be revoked", async () => {
+    const group = {
+      ...pendingGrant,
+      pk: "group#audit-group",
+      principalType: "GROUP",
+      groupId: "audit-group",
+    };
+    mockGetCleanupAssignments.mockResolvedValue([group]);
+    setupPaginators({
+      [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+        {
+          AccountAssignments: [
+            { PrincipalId: "audit-group", PrincipalType: "GROUP" },
+            { PrincipalId: "audit-group", PrincipalType: "USER" },
+          ],
+        },
+      ],
+    });
+    mockSsoAdminSend.mockRejectedValueOnce(new Error("AccessDenied"));
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      "1/1 IDC assignment deletions failed",
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+  });
+
+  it("removes an accepted first grant when termination overtakes a failed ACTIVE write", async () => {
     const ctx = createMockContext();
+    const userId = "b1d2e3f4-1234-4123-8123-aabbccddeeff";
+    const permissionSetId = "ps-0123456789abcdef";
+    const instanceArn = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
+    const arn = `arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/${permissionSetId}`;
+    const config = await mockGetIdcConfig();
+    mockGetIdcConfig.mockResolvedValue({
+      ...config,
+      ssoInstanceArn: instanceArn,
+    });
+    const rows: PersistedAssignment[] = [];
+    const principalStore = IsbServices.principalStore(ctx.env);
+    principalStore.getMatchingAssignmentRows = async () => rows;
+    principalStore.getPermissionSetCacheItem = vi.fn().mockResolvedValue({
+      permissionSetArn: arn,
+      permissionSetId,
+      sk: `ps#${permissionSetId}`,
+    });
+    principalStore.saveAssignmentState = async (row) => {
+      if (row.status === "ACTIVE") throw new Error("activation write failed");
+      const reserved = {
+        ...row,
+        meta: { schemaVersion: 3, lastEditTime: "2024-01-01T00:00:00.000Z" },
+      };
+      rows.push(reserved);
+      return reserved;
+    };
+    mockGetCleanupAssignments.mockImplementation(async () => [...rows]);
+    mockDeleteAssignment.mockImplementationOnce(async () => {
+      rows.pop();
+      return true;
+    });
+    const live = new Set(["audit-group"]);
+    mockSsoAdminSend.mockImplementation(async (command) => {
+      if (command instanceof CreateAccountAssignmentCommand) {
+        expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+        live.add(command.input.PrincipalId!);
+        return { AccountAssignmentCreationStatus: { Status: "SUCCEEDED" } };
+      }
+      if (command instanceof DeleteAccountAssignmentCommand)
+        live.delete(command.input.PrincipalId!);
+      return {
+        AccountAssignmentDeletionStatus: {
+          Status: "SUCCEEDED",
+          RequestId: "delete-id",
+        },
+      };
+    });
+    await expect(
+      processAssignment(
+        {
+          leaseId: TEST_LEASE_ID,
+          accountId: TEST_ACCOUNT_ID,
+          action: "GRANT",
+          principalType: "USER",
+          principalId: userId,
+          permissionSetArn: arn,
+          requestedBy: "admin@example.com",
+          leaseOwnerEmail: "owner@example.com",
+          email: "user@example.com",
+        },
+        {
+          principalStore,
+          idcStackConfigStore: IsbServices.idcStackConfigStore(ctx.env),
+          ssoAdminClient: IsbClients.ssoAdmin(ctx.env),
+          logger: new Logger(),
+        },
+      ),
+    ).rejects.toThrow("activation write failed");
+    expect(live.has(userId)).toBe(true);
+    setupPaginators({
+      [arn]: [
+        {
+          AccountAssignments: [...live].map((id) => ({
+            PrincipalId: id,
+            PrincipalType: id === userId ? "USER" : "GROUP",
+          })),
+        },
+      ],
+    });
+    expect(await cleanupAccountAccess(ctx)).toMatchObject({
+      failed: false,
+      assignmentsDeleted: 1,
+      principalRecordsDeleted: 1,
+    });
+    expect(live).toEqual(new Set(["audit-group"]));
+    expect(rows).toEqual([]);
+  });
+
+  it("preserves pending evidence while the worker can still submit or IDC can still complete a grant", async () => {
+    mockGetCleanupAssignments
+      .mockResolvedValueOnce([
+        { ...pendingGrant, meta: { lastEditTime: new Date().toISOString() } },
+      ])
+      .mockResolvedValue([pendingGrant]);
+    setupPaginator([]);
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      /grant/i,
+    );
+    vi.mocked(hasPendingAccountGrants).mockResolvedValueOnce(true);
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      /grant/i,
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+  });
+
+  it("sweeps a historically used ARN once and leaves governance-only sets untouched", async () => {
+    const ctx = createMockContext();
+    const history = {
+      leaseId: TEST_LEASE_ID,
+      userId: "previous-user",
+      sk: "key1",
+      principalType: "USER",
+      permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+      status: "INACTIVE",
+    };
+    mockGetCleanupAssignments.mockResolvedValueOnce([
+      history,
+      {
+        ...history,
+        groupId: "previous-group",
+        sk: "key2",
+        principalType: "GROUP",
+      },
+    ]);
     mockListPermissionSetsProvisionedToAccount.mockResolvedValue([
       TEST_PERMISSION_SET_ARN,
       TEST_CUSTOM_PERMISSION_SET_ARN,
@@ -236,22 +510,36 @@ describe("cleanupAccountAccess()", () => {
 
     const result = await cleanupAccountAccess(ctx);
 
-    expect(result.assignmentsFound).toBe(3);
-    expect(result.assignmentsDeleted).toBe(3);
+    expect(result.assignmentsFound).toBe(2);
+    expect(result.assignmentsDeleted).toBe(2);
     expect(
       mockSsoAdminSend.mock.calls
         .map(([command]) => command)
         .filter((command) => command instanceof DeleteAccountAssignmentCommand)
         .map((command) => command.input.PermissionSetArn),
-    ).toEqual([
-      TEST_PERMISSION_SET_ARN,
-      TEST_CUSTOM_PERMISSION_SET_ARN,
-      TEST_SECOND_CUSTOM_PERMISSION_SET_ARN,
-    ]);
+    ).toEqual([TEST_PERMISSION_SET_ARN, TEST_CUSTOM_PERMISSION_SET_ARN]);
+    expect(
+      vi
+        .mocked(paginateListAccountAssignments)
+        .mock.calls.map(([, input]) => input.PermissionSetArn),
+    ).toEqual([TEST_PERMISSION_SET_ARN, TEST_CUSTOM_PERMISSION_SET_ARN]);
+    expect(mockDeleteAssignment).toHaveBeenCalledTimes(2);
   });
 
   it("preserves only the configured admin and manager group tuples", async () => {
     const ctx = createMockContext();
+    mockGetCleanupAssignments.mockResolvedValueOnce(
+      [TEST_ADMIN_PERMISSION_SET_ARN, TEST_MANAGER_PERMISSION_SET_ARN].map(
+        (permissionSetArn) => ({
+          leaseId: TEST_LEASE_ID,
+          userId: "previous-user",
+          sk: "key1",
+          principalType: "USER",
+          permissionSetArn,
+          status: "INACTIVE",
+        }),
+      ),
+    );
     mockListPermissionSetsProvisionedToAccount.mockResolvedValue([
       TEST_ADMIN_PERMISSION_SET_ARN,
       TEST_MANAGER_PERMISSION_SET_ARN,
@@ -309,17 +597,248 @@ describe("cleanupAccountAccess()", () => {
     ]);
   });
 
-  it("propagates permission set enumeration failure for quarantine handling", async () => {
+  it("retains history and fails closed when listing a tracked set is denied", async () => {
+    vi.mocked(paginateListAccountAssignments).mockImplementation(() => {
+      throw new Error("AccessDenied");
+    });
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      "AccessDenied",
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+    expect(mockSsoAdminSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["new assignment", "read error"])(
+    "records completed deletions when the final check fails (%s)",
+    async (failure) => {
+      const ctx = createMockContext();
+      const history = {
+        leaseId: TEST_LEASE_ID,
+        userId: "lease-user",
+        sk: "key",
+        principalType: "USER",
+        permissionSetArn: TEST_PERMISSION_SET_ARN,
+        status: "INACTIVE",
+      };
+      mockGetCleanupAssignments.mockResolvedValueOnce([history]);
+      setupPaginator([
+        {
+          AccountAssignments: [
+            { PrincipalId: history.userId, PrincipalType: "USER" },
+          ],
+        },
+      ]);
+      mockSuccessfulDeletionLifecycle();
+      if (failure === "new assignment") {
+        mockHasRemainingCleanupAssignments.mockResolvedValueOnce(true);
+      } else {
+        mockHasRemainingCleanupAssignments.mockRejectedValueOnce(
+          new Error("Failed to read lease index"),
+        );
+      }
+
+      await expect(cleanupAccountAccess(ctx)).rejects.toThrow(
+        failure === "new assignment"
+          ? "changed during account cleanup"
+          : "Failed to read lease index",
+      );
+      expect(mockHasRemainingCleanupAssignments).toHaveBeenCalledWith(
+        TEST_ACCOUNT_ID,
+        TEST_LEASE_ID,
+      );
+      expect(ctx.reportWriter.updateReport).toHaveBeenCalledExactlyOnceWith(
+        ctx.reportKey,
+        {
+          accessCleanupSummary: {
+            assignmentsFound: 1,
+            assignmentsDeleted: 1,
+            principalRecordsFound: 1,
+            principalRecordsDeleted: 1,
+            failed: true,
+          },
+        },
+      );
+    },
+  );
+
+  it("leaves the audit group alone when the first grant left no custom ARN record", async () => {
+    mockGetCleanupAssignments.mockResolvedValue([]);
+    setupPaginators({
+      [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+        {
+          AccountAssignments: [
+            { PrincipalId: "audit-group", PrincipalType: "GROUP" },
+          ],
+        },
+      ],
+    });
+    expect(
+      (await cleanupAccountAccess(createMockContext())).assignmentsDeleted,
+    ).toBe(0);
+    expect(
+      vi
+        .mocked(paginateListAccountAssignments)
+        .mock.calls.map(([, input]) => input.PermissionSetArn),
+    ).toEqual([TEST_PERMISSION_SET_ARN]);
+    expect(mockSsoAdminSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["ACTIVE", "INACTIVE"] as const)(
+    "sweeps a shared ARN when an accepted grant has a retained %s row",
+    async (status) => {
+      mockGetCleanupAssignments.mockResolvedValueOnce([
+        {
+          leaseId: TEST_LEASE_ID,
+          userId: "lease-user",
+          sk: "key",
+          principalType: "USER",
+          permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+          status,
+        },
+      ]);
+      setupPaginators({
+        [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+          {
+            AccountAssignments: [
+              { PrincipalId: "audit-group", PrincipalType: "GROUP" },
+            ],
+          },
+        ],
+        [TEST_SECOND_CUSTOM_PERMISSION_SET_ARN]: [
+          {
+            AccountAssignments: [
+              { PrincipalId: "other-group", PrincipalType: "GROUP" },
+            ],
+          },
+        ],
+      });
+      mockSuccessfulDeletionLifecycle();
+      const result = await cleanupAccountAccess(createMockContext());
+      expect(result.assignmentsDeleted).toBe(1);
+      const deletes = mockSsoAdminSend.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command instanceof DeleteAccountAssignmentCommand);
+      expect(deletes.map((command) => command.input)).toEqual([
+        expect.objectContaining({
+          TargetId: TEST_ACCOUNT_ID,
+          PermissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+          PrincipalId: "audit-group",
+          PrincipalType: "GROUP",
+        }),
+      ]);
+      expect(
+        vi
+          .mocked(paginateListAccountAssignments)
+          .mock.calls.map(([, input]) => input.PermissionSetArn),
+      ).toEqual([TEST_PERMISSION_SET_ARN, TEST_CUSTOM_PERMISSION_SET_ARN]);
+    },
+  );
+
+  it("retains the recorded ARN when a shared group delete fails and purges it after retry", async () => {
     const ctx = createMockContext();
-    mockListPermissionSetsProvisionedToAccount.mockRejectedValue(
+    const history = {
+      leaseId: TEST_LEASE_ID,
+      userId: "lease-user",
+      sk: "key",
+      principalType: "USER",
+      permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+      status: "INACTIVE",
+    };
+    mockGetCleanupAssignments
+      .mockResolvedValueOnce([history])
+      .mockResolvedValueOnce([history]);
+    setupPaginators({
+      [TEST_CUSTOM_PERMISSION_SET_ARN]: [
+        {
+          AccountAssignments: [
+            { PrincipalId: "group", PrincipalType: "GROUP" },
+          ],
+        },
+      ],
+    });
+    mockSsoAdminSend
+      .mockResolvedValueOnce({
+        AccountAssignmentDeletionStatus: { RequestId: "request-id" },
+      })
+      .mockResolvedValueOnce({
+        AccountAssignmentDeletionStatus: {
+          Status: "FAILED",
+          FailureReason: "AccessDenied",
+        },
+      });
+    await expect(cleanupAccountAccess(ctx)).rejects.toThrow(
+      "IDC assignment deletions failed",
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+    mockSuccessfulDeletionLifecycle();
+    expect((await cleanupAccountAccess(ctx)).assignmentsDeleted).toBe(1);
+
+    expect(mockDeleteAssignment).toHaveBeenCalledWith(
+      expect.objectContaining({ principalId: "lease-user", sk: history.sk }),
+    );
+  });
+
+  it("fails closed on incomplete lease history, before issuing any IDC requests", async () => {
+    mockGetCleanupAssignments.mockRejectedValueOnce(
+      new Error("invalid persisted assignment"),
+    );
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      "invalid persisted assignment",
+    );
+    expect(paginateListAccountAssignments).not.toHaveBeenCalled();
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+  });
+
+  it("checks provisioning once per cleanup before purging history for missing sets", async () => {
+    const missing = new ResourceNotFoundException({
+      $metadata: {},
+      message: "set missing",
+    });
+    vi.mocked(paginateListAccountAssignments).mockImplementation(
+      async function* (_config, input) {
+        if (input.PermissionSetArn !== TEST_PERMISSION_SET_ARN) throw missing;
+        yield { $metadata: {}, AccountAssignments: [] };
+        return undefined;
+      },
+    );
+    const history = [
+      TEST_CUSTOM_PERMISSION_SET_ARN,
+      TEST_SECOND_CUSTOM_PERMISSION_SET_ARN,
+    ].map((permissionSetArn) => ({
+      leaseId: TEST_LEASE_ID,
+      groupId: "group",
+      sk: permissionSetArn,
+      principalType: "GROUP",
+      permissionSetArn,
+      status: "INACTIVE",
+    }));
+    mockGetCleanupAssignments.mockResolvedValue(history);
+    mockListPermissionSetsProvisionedToAccount.mockResolvedValueOnce([
+      TEST_SECOND_CUSTOM_PERMISSION_SET_ARN,
+    ]);
+
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      "set missing",
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
+    expect(mockListPermissionSetsProvisionedToAccount).toHaveBeenCalledTimes(1);
+
+    mockListPermissionSetsProvisionedToAccount.mockRejectedValueOnce(
       new Error("AccessDenied"),
     );
-    setupPaginator([]);
+    await expect(cleanupAccountAccess(createMockContext())).rejects.toThrow(
+      "AccessDenied",
+    );
+    expect(mockDeleteAssignment).not.toHaveBeenCalled();
 
-    await expect(cleanupAccountAccess(ctx)).rejects.toThrow("AccessDenied");
-    expect(paginateListAccountAssignments).not.toHaveBeenCalled();
-    expect(mockSsoAdminSend).not.toHaveBeenCalled();
-    expect(mockGetAssignmentsForLease).not.toHaveBeenCalled();
+    const summary = await cleanupAccountAccess(createMockContext());
+    expect(summary.principalRecordsDeleted).toBe(2);
+    expect(mockListPermissionSetsProvisionedToAccount).toHaveBeenCalledTimes(3);
+    for (const record of history) {
+      expect(mockDeleteAssignment).toHaveBeenCalledWith(
+        expect.objectContaining({ principalId: record.groupId, sk: record.sk }),
+      );
+    }
   });
 
   it("deletes lingering IDC assignments and polls for completion", async () => {
@@ -712,17 +1231,14 @@ describe("cleanupAccountAccess()", () => {
       });
       setupPaginator([{ AccountAssignments: [] }]);
 
-      mockGetAssignmentsForLease.mockResolvedValue({
-        result: [
-          {
-            userId: "user-id-1",
-            principalType: "USER",
-            leaseId: TEST_LEASE_ID,
-            sk: `lease#${TEST_LEASE_ID}`,
-          },
-        ],
-        nextPageIdentifier: null,
-      });
+      mockGetCleanupAssignments.mockResolvedValueOnce([
+        {
+          userId: "user-id-1",
+          principalType: "USER",
+          leaseId: TEST_LEASE_ID,
+          sk: `lease#${TEST_LEASE_ID}`,
+        },
+      ]);
 
       const result = await cleanupAccountAccess(ctx);
 
@@ -731,7 +1247,7 @@ describe("cleanupAccountAccess()", () => {
         principalId: "user-id-1",
         principalType: "USER",
         sk: `lease#${TEST_LEASE_ID}`,
-        expectedLastEditTime: undefined,
+        expectedState: { meta: undefined },
       });
     });
 
@@ -751,17 +1267,14 @@ describe("cleanupAccountAccess()", () => {
       });
       setupPaginator([{ AccountAssignments: [] }]);
 
-      mockGetAssignmentsForLease.mockResolvedValue({
-        result: [
-          {
-            groupId: "group-id-1",
-            principalType: "GROUP",
-            leaseId: TEST_LEASE_ID,
-            sk: `lease#${TEST_LEASE_ID}`,
-          },
-        ],
-        nextPageIdentifier: null,
-      });
+      mockGetCleanupAssignments.mockResolvedValueOnce([
+        {
+          groupId: "group-id-1",
+          principalType: "GROUP",
+          leaseId: TEST_LEASE_ID,
+          sk: `lease#${TEST_LEASE_ID}`,
+        },
+      ]);
 
       const result = await cleanupAccountAccess(ctx);
 
@@ -770,7 +1283,7 @@ describe("cleanupAccountAccess()", () => {
         principalId: "group-id-1",
         principalType: "GROUP",
         sk: `lease#${TEST_LEASE_ID}`,
-        expectedLastEditTime: undefined,
+        expectedState: { meta: undefined },
       });
     });
 
@@ -790,25 +1303,22 @@ describe("cleanupAccountAccess()", () => {
       });
       setupPaginator([{ AccountAssignments: [] }]);
 
-      mockGetAssignmentsForLease.mockResolvedValue({
-        result: [
-          {
-            userId: "user-id-1",
-            principalType: "USER",
-            leaseId: TEST_LEASE_ID,
-            sk: `lease#${TEST_LEASE_ID}`,
-          },
-          {
-            userId: "user-id-1",
-            principalType: "USER",
-            leaseId: TEST_LEASE_ID,
-            permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
-            permissionSetId: "ps-1123456789abcdef0",
-            sk: `lease#${TEST_LEASE_ID}#ps#ps-1123456789abcdef0`,
-          },
-        ],
-        nextPageIdentifier: null,
-      });
+      mockGetCleanupAssignments.mockResolvedValueOnce([
+        {
+          userId: "user-id-1",
+          principalType: "USER",
+          leaseId: TEST_LEASE_ID,
+          sk: `lease#${TEST_LEASE_ID}`,
+        },
+        {
+          userId: "user-id-1",
+          principalType: "USER",
+          leaseId: TEST_LEASE_ID,
+          permissionSetArn: TEST_CUSTOM_PERMISSION_SET_ARN,
+          permissionSetId: "ps-1123456789abcdef0",
+          sk: `lease#${TEST_LEASE_ID}#ps#ps-1123456789abcdef0`,
+        },
+      ]);
       const result = await cleanupAccountAccess(ctx);
 
       expect(result.principalRecordsFound).toBe(2);
@@ -818,24 +1328,28 @@ describe("cleanupAccountAccess()", () => {
         principalId: "user-id-1",
         principalType: "USER",
         sk: `lease#${TEST_LEASE_ID}`,
-        expectedLastEditTime: undefined,
+        expectedState: { meta: undefined },
       });
       expect(mockDeleteAssignment).toHaveBeenNthCalledWith(2, {
         principalId: "user-id-1",
         principalType: "USER",
         sk: `lease#${TEST_LEASE_ID}#ps#ps-1123456789abcdef0`,
-        expectedLastEditTime: undefined,
+        expectedState: { meta: undefined },
       });
     });
 
-    it("skips Principal Table cleanup when no leaseId on account", async () => {
-      const ctx = createMockContext();
+    it("sweeps only the built-in permission set without a lease pointer", async () => {
+      const ctx = createMockContext(undefined, null);
       setupPaginator([{ AccountAssignments: [] }]);
 
       const result = await cleanupAccountAccess(ctx);
 
       expect(result.principalRecordsDeleted).toBe(0);
-      expect(mockGetAssignmentsForLease).not.toHaveBeenCalled();
+      expect(
+        vi
+          .mocked(paginateListAccountAssignments)
+          .mock.calls.map(([, input]) => input.PermissionSetArn),
+      ).toEqual([TEST_PERMISSION_SET_ARN]);
     });
 
     it("throws when individual record deletion fails", async () => {
@@ -854,17 +1368,14 @@ describe("cleanupAccountAccess()", () => {
       });
       setupPaginator([{ AccountAssignments: [] }]);
 
-      mockGetAssignmentsForLease.mockResolvedValue({
-        result: [
-          {
-            userId: "user-id-1",
-            principalType: "USER",
-            leaseId: TEST_LEASE_ID,
-            sk: `lease#${TEST_LEASE_ID}`,
-          },
-        ],
-        nextPageIdentifier: null,
-      });
+      mockGetCleanupAssignments.mockResolvedValueOnce([
+        {
+          userId: "user-id-1",
+          principalType: "USER",
+          leaseId: TEST_LEASE_ID,
+          sk: `lease#${TEST_LEASE_ID}`,
+        },
+      ]);
 
       mockDeleteAssignment.mockRejectedValueOnce(
         new Error("ConditionalCheckFailed"),

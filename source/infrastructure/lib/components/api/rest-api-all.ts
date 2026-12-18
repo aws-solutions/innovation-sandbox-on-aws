@@ -1,6 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-import { Aws, Token } from "aws-cdk-lib";
+import { Token } from "aws-cdk-lib";
 import {
   ApiDefinition,
   CfnAccount,
@@ -56,9 +56,7 @@ export class RestApi extends SpecRestApi {
 
   constructor(scope: Construct, id: string, props: RestApiProps) {
     const kmsKey = IsbKmsKeys.get(scope, props.namespace);
-    kmsKey.grantEncryptDecrypt(
-      new ServicePrincipal("logs.amazonaws.com", { region: Aws.REGION }),
-    );
+    IsbKmsKeys.grantCloudWatchLogs(kmsKey);
 
     // Create domain Lambdas first so their ARN tokens can be embedded in the
     // OpenAPI definition required by super().

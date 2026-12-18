@@ -5,12 +5,35 @@ import { describe, expect, test } from "vitest";
 
 import {
   BudgetThresholdFiredLogSchema,
+  DeploymentSummaryLogSchema,
   LeaseCostFallbackLogSchema,
   ProjectionAccuracyLogSchema,
   SpendRateComputedLogSchema,
   SpendRateThresholdFiredLogSchema,
   SubscribableLogSchema,
 } from "@amzn/innovation-sandbox-commons/observability/log-types.js";
+
+describe("DeploymentSummaryLogSchema", () => {
+  const regions = DeploymentSummaryLogSchema.pick({ isbManagedRegions: true });
+
+  test("defaults to an empty array for heartbeats from older collectors", () => {
+    expect(regions.parse({})).toEqual({ isbManagedRegions: [] });
+  });
+
+  test("accepts configured Region codes independently of the UI labels", () => {
+    const log = { isbManagedRegions: ["eu-west-1", "ap-southeast-9"] };
+    expect(regions.parse(log)).toEqual(log);
+  });
+
+  test.each([{ value: "us-east-1,eu-west-1" }, { value: [123] }])(
+    "rejects invalid managed Region data $value",
+    ({ value }) => {
+      expect(regions.safeParse({ isbManagedRegions: value }).success).toBe(
+        false,
+      );
+    },
+  );
+});
 
 describe("SpendRateComputedLogSchema", () => {
   const validLog = {

@@ -1,6 +1,6 @@
 {
   "name": "@amzn/innovation-sandbox-on-aws",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Innovation Sandbox on AWS (SO0284)",
   "scripts": {
     "preinstall": "npm run generate-local-package-lock --workspaces --if-present",
@@ -13,7 +13,7 @@
     "prebuild": "npm run verify:layer-lockfiles",
     "build": "npm run smithy:prepare && npm run build --workspaces --if-present",
     "build:s3": "./deployment/build-s3-dist.sh",
-    "build:open-source": "./deployment/build-open-source-dist.sh",
+    "build:open-source": "[ -f ./deployment/build-open-source-dist.sh ] || { echo 'Open-source packaging runs only from the internal source tree.'; exit 0; }; ./deployment/build-open-source-dist.sh",
     "clean": "git clean -dfX -e \\!*.env -e \\!.vscode \\!.idea",
     "env:init": "bash ./scripts/env/init.sh",
     "env:use": "bash ./scripts/env/use.sh",

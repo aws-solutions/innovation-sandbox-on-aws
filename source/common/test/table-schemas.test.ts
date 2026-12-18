@@ -36,6 +36,7 @@ import {
   PersistedPendingLeaseSchema,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
 import {
+  AssignmentSchemaVersion,
   PersistedGroupAssignmentSchema,
   PersistedGroupMembershipCacheSchema,
   PersistedUserAssignmentSchema,
@@ -103,10 +104,11 @@ test("Principal Schema Version", () => {
   //Changes to this test have critical upgrade path implications as detailed at the top of this file
   expect(
     objectHash.sha1(PersistedUserAssignmentSchema.shape),
-  ).toMatchInlineSnapshot(`"30fc54dd316113af955517b769e6d8aba860307e"`);
+  ).toMatchInlineSnapshot(`"0251ba6aacade46e92913097c7dd4b22b5a1d3cb"`);
   expect(
     objectHash.sha1(PersistedGroupAssignmentSchema.shape),
-  ).toMatchInlineSnapshot(`"fbb2c7679eb72740134d68b29c5a12b187b780d8"`);
+  ).toMatchInlineSnapshot(`"136075eeec9edd751992d5c05c6cb26f91f44be8"`);
+  expect(AssignmentSchemaVersion).toEqual(3);
   expect(
     objectHash.sha1(PersistedGroupMembershipCacheSchema.shape),
   ).toMatchInlineSnapshot(`"1374b4465840b33e96a8595ac78e8681f867de45"`);

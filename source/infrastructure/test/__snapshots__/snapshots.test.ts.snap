@@ -131,10 +131,11 @@ exports[`IdcStack Snapshot > matches the snapshot 1`] = `
       "context": {
         "solutionName": "innovation-sandbox-on-aws",
         "solutionId": "SO0284",
-        "version": "v1.4.1",
+        "version": "v1.4.2",
         "publicEcrRegistry": "public.ecr.aws/aws-solutions",
-        "publicEcrTag": "v1.4.1",
+        "publicEcrTag": "v1.4.2",
         "privateSandboxAgentRuntimeEcrRepo": "isb-sandbox-agent-runtime-test",
+        "deploymentMethod": "source",
         "deploymentMode": "prod",
         "stackPrefix": "InnovationSandbox",
         "cloudWatchLogRetentionInDays": 90,
@@ -366,7 +367,7 @@ exports[`IdcStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "IdcConfigurer",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -743,11 +744,36 @@ exports[`IdcStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "ArnLike": {
+                  "kms:EncryptionContext:aws:logs:arn": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "arn:",
+                        {
+                          "Ref": "AWS::Partition"
+                        },
+                        ":logs:",
+                        {
+                          "Ref": "AWS::Region"
+                        },
+                        ":",
+                        {
+                          "Ref": "AWS::AccountId"
+                        },
+                        ":log-group:*"
+                      ]
+                    ]
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "logs.amazonaws.com"
               },
-              "Resource": "*"
+              "Resource": "*",
+              "Sid": "AllowCloudWatchLogsInThisAccount"
             }
           ],
           "Version": "2012-10-17"
@@ -978,11 +1004,6 @@ exports[`IdcStack Snapshot > matches the snapshot 1`] = `
                   ]
                 }
               ]
-            },
-            {
-              "Action": "tag:GetResources",
-              "Effect": "Allow",
-              "Resource": "*"
             },
             {
               "Action": "sso:ListPermissionSetsProvisionedToAccount",
@@ -2955,7 +2976,13 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
         "Content": {
           "Statement": [
             {
-              "Action": "*",
+              "NotAction": [
+                "iam:*",
+                "sts:*",
+                "cloudfront:*",
+                "route53:*",
+                "budgets:*"
+              ],
               "Condition": {
                 "StringNotEquals": {
                   "aws:RequestedRegion": {
@@ -3136,6 +3163,111 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
               "Effect": "Deny",
               "Resource": "*",
               "Sid": "DenyRegionAccess"
+            },
+            {
+              "Action": [
+                "iam:*",
+                "sts:*",
+                "cloudfront:*",
+                "route53:*",
+                "budgets:*"
+              ],
+              "Condition": {
+                "StringNotEquals": {
+                  "aws:RequestedRegion": {
+                    "Ref": "IsbManagedRegions"
+                  }
+                },
+                "StringNotEqualsIgnoreCase": {
+                  "aws:RequestedRegion": [
+                    "us-east-1"
+                  ]
+                },
+                "ArnNotLike": {
+                  "aws:PrincipalARN": {
+                    "Fn::If": [
+                      "HasAdditionalPrincipalExceptions",
+                      {
+                        "Fn::Split": [
+                          "|",
+                          {
+                            "Fn::Join": [
+                              "|",
+                              [
+                                {
+                                  "Fn::Join": [
+                                    "",
+                                    [
+                                      "arn:aws:iam::*:role/InnovationSandbox-",
+                                      {
+                                        "Ref": "Namespace"
+                                      },
+                                      "*"
+                                    ]
+                                  ]
+                                },
+                                {
+                                  "Fn::Join": [
+                                    "",
+                                    [
+                                      "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_",
+                                      {
+                                        "Ref": "Namespace"
+                                      },
+                                      "_IsbAdmins*"
+                                    ]
+                                  ]
+                                },
+                                "arn:aws:iam::*:role/stacksets-exec-*",
+                                "arn:aws:iam::*:role/AWSControlTowerExecution",
+                                {
+                                  "Fn::Join": [
+                                    "|",
+                                    {
+                                      "Ref": "AdditionalPrincipalExceptions"
+                                    }
+                                  ]
+                                }
+                              ]
+                            ]
+                          }
+                        ]
+                      },
+                      [
+                        {
+                          "Fn::Join": [
+                            "",
+                            [
+                              "arn:aws:iam::*:role/InnovationSandbox-",
+                              {
+                                "Ref": "Namespace"
+                              },
+                              "*"
+                            ]
+                          ]
+                        },
+                        {
+                          "Fn::Join": [
+                            "",
+                            [
+                              "arn:aws:iam::*:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_",
+                              {
+                                "Ref": "Namespace"
+                              },
+                              "_IsbAdmins*"
+                            ]
+                          ]
+                        },
+                        "arn:aws:iam::*:role/stacksets-exec-*",
+                        "arn:aws:iam::*:role/AWSControlTowerExecution"
+                      ]
+                    ]
+                  }
+                }
+              },
+              "Effect": "Deny",
+              "Resource": "*",
+              "Sid": "DenyGlobalServicesOutsideGlobalRegion"
             }
           ],
           "Version": "2012-10-17"
@@ -3436,6 +3568,11 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
       "Properties": {
         "PolicyDocument": {
           "Statement": [
+            {
+              "Action": "tag:GetResources",
+              "Effect": "Allow",
+              "Resource": "*"
+            },
             {
               "Action": [
                 "organizations:ListOrganizationalUnitsForParent",
@@ -4274,7 +4411,7 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_TAG_NAME": "aws-solutions:isb-id"
@@ -4586,11 +4723,36 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "ArnLike": {
+                  "kms:EncryptionContext:aws:logs:arn": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "arn:",
+                        {
+                          "Ref": "AWS::Partition"
+                        },
+                        ":logs:",
+                        {
+                          "Ref": "AWS::Region"
+                        },
+                        ":",
+                        {
+                          "Ref": "AWS::AccountId"
+                        },
+                        ":log-group:*"
+                      ]
+                    ]
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "logs.amazonaws.com"
               },
-              "Resource": "*"
+              "Resource": "*",
+              "Sid": "AllowCloudWatchLogsInThisAccount"
             }
           ],
           "Version": "2012-10-17"
@@ -4917,7 +5079,7 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -5171,10 +5333,11 @@ exports[`IsbAccountPoolStack Snapshot > matches the snapshot 1`] = `
       "context": {
         "solutionName": "innovation-sandbox-on-aws",
         "solutionId": "SO0284",
-        "version": "v1.4.1",
+        "version": "v1.4.2",
         "publicEcrRegistry": "public.ecr.aws/aws-solutions",
-        "publicEcrTag": "v1.4.1",
+        "publicEcrTag": "v1.4.2",
         "privateSandboxAgentRuntimeEcrRepo": "isb-sandbox-agent-runtime-test",
+        "deploymentMethod": "source",
         "deploymentMode": "prod",
         "stackPrefix": "InnovationSandbox",
         "cloudWatchLogRetentionInDays": 90,
@@ -5430,7 +5593,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -5817,11 +5980,36 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "ArnLike": {
+                  "kms:EncryptionContext:aws:logs:arn": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "arn:",
+                        {
+                          "Ref": "AWS::Partition"
+                        },
+                        ":logs:",
+                        {
+                          "Ref": "AWS::Region"
+                        },
+                        ":",
+                        {
+                          "Ref": "AWS::AccountId"
+                        },
+                        ":log-group:*"
+                      ]
+                    ]
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "logs.amazonaws.com"
               },
-              "Resource": "*"
+              "Resource": "*",
+              "Sid": "AllowCloudWatchLogsInThisAccount"
             },
             {
               "Action": [
@@ -5830,6 +6018,13 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "events.amazonaws.com"
@@ -5910,6 +6105,13 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "sqs.amazonaws.com"
@@ -6030,6 +6232,50 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "Service": "delivery.logs.amazonaws.com"
               },
               "Resource": "*"
+            },
+            {
+              "Action": [
+                "kms:GenerateDataKey",
+                "kms:Decrypt"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "kms:ViaService": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "s3.",
+                        {
+                          "Ref": "AWS::Region"
+                        },
+                        ".amazonaws.com"
+                      ]
+                    ]
+                  }
+                },
+                "StringEqualsIfExists": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              },
+              "Effect": "Allow",
+              "Principal": {
+                "Service": {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "logs.",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ".amazonaws.com"
+                    ]
+                  ]
+                }
+              },
+              "Resource": "*",
+              "Sid": "AllowCloudWatchLogsExportThroughS3"
             }
           ],
           "Version": "2012-10-17"
@@ -6421,7 +6667,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -7055,7 +7301,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "INTERMEDIATE_ROLE_ARN": {
@@ -7956,7 +8202,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_EVENT_BUS": {
@@ -8688,7 +8934,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_EVENT_BUS": {
@@ -9535,7 +9781,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -10469,6 +10715,13 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "sqs:GetQueueAttributes",
                 "sqs:GetQueueUrl"
               ],
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "events.amazonaws.com"
@@ -10675,7 +10928,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_EVENT_BUS": {
@@ -11255,7 +11508,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -12471,14 +12724,6 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
             },
             {
               "Action": [
-                "lambda:CheckpointDurableExecution",
-                "lambda:GetDurableExecutionState"
-              ],
-              "Effect": "Allow",
-              "Resource": "*"
-            },
-            {
-              "Action": [
                 "codebuild:StartBuild",
                 "codebuild:BatchGetBuilds"
               ],
@@ -12833,7 +13078,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "principalTable"
               ]
             },
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1"
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2"
           }
         },
         "FunctionName": {
@@ -12906,7 +13151,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         }
       }
     },
-    "AccountCleanerDurableCleanupOrchestrationLambdaFunctionCurrentVersion13E12A3Eb96bd8d552ce13c18fd1b3b3006467fe": {
+    "AccountCleanerDurableCleanupOrchestrationLambdaFunctionCurrentVersion13E12A3E92d78699807cfa8c5967fab023007153": {
       "Type": "AWS::Lambda::Version",
       "Properties": {
         "FunctionName": {
@@ -12915,6 +13160,43 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
       },
       "Metadata": {
         "aws:cdk:do-not-refactor": true
+      }
+    },
+    "AccountCleanerDurableExecutionPolicyD3622571": {
+      "Type": "AWS::IAM::Policy",
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": [
+                "lambda:CheckpointDurableExecution",
+                "lambda:GetDurableExecutionState"
+              ],
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    {
+                      "Fn::GetAtt": [
+                        "AccountCleanerDurableCleanupOrchestrationLambdaFunction477B10E6",
+                        "Arn"
+                      ]
+                    },
+                    ":*"
+                  ]
+                ]
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "PolicyName": "AccountCleanerDurableExecutionPolicyD3622571",
+        "Roles": [
+          {
+            "Ref": "AccountCleanerDurableCleanupOrchestrationLambdaFunctionRoleCD2C36F3"
+          }
+        ]
       }
     },
     "AccountCleanerDurableCleanupOrchestrationLambdaIsbDbTableReadOnlyD3AFA5D5": {
@@ -13370,7 +13652,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         },
         "FunctionVersion": {
           "Fn::GetAtt": [
-            "AccountCleanerDurableCleanupOrchestrationLambdaFunctionCurrentVersion13E12A3Eb96bd8d552ce13c18fd1b3b3006467fe",
+            "AccountCleanerDurableCleanupOrchestrationLambdaFunctionCurrentVersion13E12A3E92d78699807cfa8c5967fab023007153",
             "Version"
           ]
         },
@@ -13488,7 +13770,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -13889,7 +14171,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_EVENT_BUS": {
@@ -14765,7 +15047,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "LEASE_TABLE_NAME": {
@@ -15660,7 +15942,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "PRINCIPAL_TABLE_NAME": {
@@ -16205,7 +16487,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "PRINCIPAL_TABLE_NAME": {
@@ -16255,6 +16537,26 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                     "Ref": "Namespace"
                   },
                   "-IdcRole"
+                ]
+              ]
+            },
+            "ORG_MGT_ROLE_ARN": {
+              "Fn::Join": [
+                "",
+                [
+                  "arn:",
+                  {
+                    "Ref": "AWS::Partition"
+                  },
+                  ":iam::",
+                  {
+                    "Ref": "OrgMgtAccountId"
+                  },
+                  ":role/InnovationSandbox-",
+                  {
+                    "Ref": "Namespace"
+                  },
+                  "-OrgMgtRole"
                 ]
               ]
             },
@@ -16813,7 +17115,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_NAMESPACE": {
@@ -17307,7 +17609,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ISB_NAMESPACE": {
@@ -18029,7 +18331,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONNECTIONS_TABLE_NAME": {
@@ -18905,6 +19207,16 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
     "SandboxAgentAgentWebSocketToSqsLogGroup1360E434": {
       "Type": "AWS::Logs::LogGroup",
       "Properties": {
+        "RetentionInDays": {
+          "Fn::FindInMap": [
+            "Mapping",
+            "context",
+            "cloudWatchLogRetentionInDays",
+            {
+              "DefaultValue": ""
+            }
+          ]
+        },
         "Tags": [
           {
             "Key": "aws-solutions:isb-id",
@@ -18928,13 +19240,14 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "cfn_nag": {
           "rules_to_suppress": [
             {
-              "id": "W86",
-              "reason": "Retention period for CloudWatchLogs LogGroups are set to 'Never Expire' to preserve customer data indefinitely"
-            },
-            {
               "id": "W84",
               "reason": "By default CloudWatchLogs LogGroups data is encrypted using the CloudWatch server-side encryption keys (AWS Managed Keys)"
             }
+          ]
+        },
+        "guard": {
+          "SuppressedRules": [
+            "CW_LOGGROUP_RETENTION_PERIOD_CHECK"
           ]
         }
       }
@@ -20231,7 +20544,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
           "HUB_ACCOUNT_ID": {
             "Ref": "AWS::AccountId"
           },
-          "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+          "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
           "AWS_REGION": {
             "Ref": "AWS::Region"
           },
@@ -20317,6 +20630,434 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "SandboxAgentRuntimeExecutionRoleDefaultPolicy366D0750",
         "SandboxAgentRuntimeExecutionRoleE4F57DB2"
       ]
+    },
+    "SandboxAgentServiceLogGroupRetentionFunctionRole69DAC1E9": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Statement": [
+            {
+              "Action": "sts:AssumeRole",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "Tags": [
+          {
+            "Key": "aws-solutions:isb-id",
+            "Value": {
+              "Fn::Join": [
+                "",
+                [
+                  {
+                    "Ref": "Namespace"
+                  },
+                  "_isb"
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionFunctionRoleDefaultPolicyE94A627F": {
+      "Type": "AWS::IAM::Policy",
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": [
+                "xray:PutTraceSegments",
+                "xray:PutTelemetryRecords"
+              ],
+              "Effect": "Allow",
+              "Resource": "*"
+            },
+            {
+              "Action": [
+                "logs:CreateLogStream",
+                "logs:PutLogEvents"
+              ],
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "ISBLogGroupCustomResources63629E09",
+                  "Arn"
+                ]
+              }
+            },
+            {
+              "Action": [
+                "logs:CreateLogGroup",
+                "logs:PutRetentionPolicy"
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/apigateway/",
+                      {
+                        "Ref": "SandboxAgentAgentWebSocketToSqsWebSocketApiAgentWebSocketToSqsFF6923B5"
+                      },
+                      "/prod"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/bedrock-agentcore/runtimes/",
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentAgentRuntime103FF58A",
+                          "AgentRuntimeId"
+                        ]
+                      },
+                      "-DEFAULT"
+                    ]
+                  ]
+                }
+              ]
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "PolicyName": "SandboxAgentServiceLogGroupRetentionFunctionRoleDefaultPolicyE94A627F",
+        "Roles": [
+          {
+            "Ref": "SandboxAgentServiceLogGroupRetentionFunctionRole69DAC1E9"
+          }
+        ]
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionFunction66A5631E": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Architectures": [
+          "arm64"
+        ],
+        "Code": "Omitted to remove snapshot dependency on hash",
+        "Description": "Custom resource lambda provider that sets retention on service-created log groups",
+        "Environment": {
+          "Variables": {
+            "NODE_OPTIONS": "--enable-source-maps",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
+            "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
+            "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
+          }
+        },
+        "FunctionName": {
+          "Fn::Join": [
+            "",
+            [
+              "ISB-LogGroupRetention-",
+              {
+                "Ref": "Namespace"
+              }
+            ]
+          ]
+        },
+        "Handler": "index.handler",
+        "Layers": [
+          {
+            "Ref": "IsbSpokeConfigJsonParamResolverISBLambdaLayerIsbComputeStackDependenciesLayerVersion5B4AA878"
+          },
+          {
+            "Ref": "IsbSpokeConfigJsonParamResolverISBLambdaLayerIsbComputeStackCommonLayerVersion27C21445"
+          }
+        ],
+        "LoggingConfig": {
+          "ApplicationLogLevel": "INFO",
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "ISBLogGroupCustomResources63629E09"
+          },
+          "SystemLogLevel": "INFO"
+        },
+        "MemorySize": 1024,
+        "Role": {
+          "Fn::GetAtt": [
+            "SandboxAgentServiceLogGroupRetentionFunctionRole69DAC1E9",
+            "Arn"
+          ]
+        },
+        "Runtime": "nodejs24.x",
+        "Tags": [
+          {
+            "Key": "aws-solutions:isb-id",
+            "Value": {
+              "Fn::Join": [
+                "",
+                [
+                  {
+                    "Ref": "Namespace"
+                  },
+                  "_isb"
+                ]
+              ]
+            }
+          }
+        ],
+        "Timeout": 60,
+        "TracingConfig": {
+          "Mode": "Active"
+        }
+      },
+      "DependsOn": [
+        "SandboxAgentServiceLogGroupRetentionFunctionRoleDefaultPolicyE94A627F",
+        "SandboxAgentServiceLogGroupRetentionFunctionRole69DAC1E9"
+      ],
+      "Metadata": {
+        "guard": {
+          "SuppressedRules": [
+            "LAMBDA_INSIDE_VPC",
+            "LAMBDA_CONCURRENCY_CHECK"
+          ]
+        }
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleE02F0A9B": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Statement": [
+            {
+              "Action": "sts:AssumeRole",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Join": [
+              "",
+              [
+                "arn:",
+                {
+                  "Ref": "AWS::Partition"
+                },
+                ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+              ]
+            ]
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "aws-solutions:isb-id",
+            "Value": {
+              "Fn::Join": [
+                "",
+                [
+                  {
+                    "Ref": "Namespace"
+                  },
+                  "_isb"
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleDefaultPolicy09C43765": {
+      "Type": "AWS::IAM::Policy",
+      "Properties": {
+        "PolicyDocument": {
+          "Statement": [
+            {
+              "Action": "lambda:InvokeFunction",
+              "Effect": "Allow",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "SandboxAgentServiceLogGroupRetentionFunction66A5631E",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentServiceLogGroupRetentionFunction66A5631E",
+                          "Arn"
+                        ]
+                      },
+                      ":*"
+                    ]
+                  ]
+                }
+              ]
+            },
+            {
+              "Action": "lambda:GetFunction",
+              "Effect": "Allow",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "SandboxAgentServiceLogGroupRetentionFunction66A5631E",
+                  "Arn"
+                ]
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "PolicyName": "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleDefaultPolicy09C43765",
+        "Roles": [
+          {
+            "Ref": "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleE02F0A9B"
+          }
+        ]
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEvent6F79274A": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Code": "Omitted to remove snapshot dependency on hash",
+        "Description": "AWS CDK resource provider framework - onEvent (IsbComputeStack/SandboxAgent/ServiceLogGroupRetention/LogGroupRetention/IsbProvider)",
+        "Environment": {
+          "Variables": {
+            "USER_ON_EVENT_FUNCTION_ARN": {
+              "Fn::GetAtt": [
+                "SandboxAgentServiceLogGroupRetentionFunction66A5631E",
+                "Arn"
+              ]
+            }
+          }
+        },
+        "Handler": "framework.onEvent",
+        "LoggingConfig": {
+          "ApplicationLogLevel": "FATAL",
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "ISBLogGroupCustomResources63629E09"
+          }
+        },
+        "Role": {
+          "Fn::GetAtt": [
+            "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleE02F0A9B",
+            "Arn"
+          ]
+        },
+        "Runtime": "nodejs24.x",
+        "Tags": [
+          {
+            "Key": "aws-solutions:isb-id",
+            "Value": {
+              "Fn::Join": [
+                "",
+                [
+                  {
+                    "Ref": "Namespace"
+                  },
+                  "_isb"
+                ]
+              ]
+            }
+          }
+        ],
+        "Timeout": 900
+      },
+      "DependsOn": [
+        "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleDefaultPolicy09C43765",
+        "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEventServiceRoleE02F0A9B"
+      ],
+      "Metadata": {
+        "guard": {
+          "SuppressedRules": [
+            "LAMBDA_INSIDE_VPC",
+            "LAMBDA_CONCURRENCY_CHECK"
+          ]
+        }
+      }
+    },
+    "SandboxAgentServiceLogGroupRetentionIsbCustomResourceC67782D3": {
+      "Type": "Custom::LogGroupRetention",
+      "Properties": {
+        "ServiceToken": {
+          "Fn::GetAtt": [
+            "SandboxAgentServiceLogGroupRetentionIsbProviderframeworkonEvent6F79274A",
+            "Arn"
+          ]
+        },
+        "LogGroupNames": [
+          {
+            "Fn::Join": [
+              "",
+              [
+                "/aws/apigateway/",
+                {
+                  "Ref": "SandboxAgentAgentWebSocketToSqsWebSocketApiAgentWebSocketToSqsFF6923B5"
+                },
+                "/prod"
+              ]
+            ]
+          },
+          {
+            "Fn::Join": [
+              "",
+              [
+                "/aws/bedrock-agentcore/runtimes/",
+                {
+                  "Fn::GetAtt": [
+                    "SandboxAgentAgentRuntime103FF58A",
+                    "AgentRuntimeId"
+                  ]
+                },
+                "-DEFAULT"
+              ]
+            ]
+          }
+        ],
+        "RetentionInDays": {
+          "Fn::FindInMap": [
+            "Mapping",
+            "context",
+            "cloudWatchLogRetentionInDays",
+            {
+              "DefaultValue": ""
+            }
+          ]
+        }
+      },
+      "UpdateReplacePolicy": "Delete",
+      "DeletionPolicy": "Delete"
     },
     "SandboxAgentMemoryWriteFailureMetricFilter55237659": {
       "Type": "AWS::Logs::MetricFilter",
@@ -20867,7 +21608,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONNECTIONS_TABLE_NAME": {
@@ -21607,7 +22348,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "MEMORY_ACCESS_ROLE_ARN": {
@@ -21908,6 +22649,13 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                 "sqs:GetQueueAttributes",
                 "sqs:GetQueueUrl"
               ],
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "events.amazonaws.com"
@@ -22304,7 +23052,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -23409,7 +24157,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -24281,7 +25029,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -25244,7 +25992,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -25943,7 +26691,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -26410,7 +27158,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "CONFIG_TABLE_NAME": {
@@ -26920,7 +27668,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "PRINCIPAL_TABLE_NAME": {
@@ -27532,7 +28280,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "LEASE_TABLE_NAME": {
@@ -42092,9 +42840,10 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
+            "DEPLOYMENT_METHOD": "cloudformation_s3",
             "CONFIG_TABLE_NAME": {
               "Fn::GetAtt": [
                 "IsbSpokeConfigJsonParamResolverParseJsonConfigurationIsbCustomResource57F98B57",
@@ -42948,7 +43697,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "METRICS_URL": "https://metrics.awssolutionsbuilder.com/generic",
@@ -43218,7 +43967,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "ACCOUNT_TABLE_NAME": {
@@ -43914,7 +44663,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "LEASE_TABLE_NAME": {
@@ -44744,6 +45493,136 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                       ":log-stream/*"
                     ]
                   ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentAgentWebSocketToSqsLogGroup1360E434",
+                          "Arn"
+                        ]
+                      },
+                      ":*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentAgentWebSocketToSqsLogGroup1360E434",
+                          "Arn"
+                        ]
+                      },
+                      ":log-stream/*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/apigateway/",
+                      {
+                        "Ref": "SandboxAgentAgentWebSocketToSqsWebSocketApiAgentWebSocketToSqsFF6923B5"
+                      },
+                      "/prod:*:*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/apigateway/",
+                      {
+                        "Ref": "SandboxAgentAgentWebSocketToSqsWebSocketApiAgentWebSocketToSqsFF6923B5"
+                      },
+                      "/prod:*:log-stream/*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/bedrock-agentcore/runtimes/",
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentAgentRuntime103FF58A",
+                          "AgentRuntimeId"
+                        ]
+                      },
+                      "-DEFAULT:*:*"
+                    ]
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      "arn:",
+                      {
+                        "Ref": "AWS::Partition"
+                      },
+                      ":logs:",
+                      {
+                        "Ref": "AWS::Region"
+                      },
+                      ":",
+                      {
+                        "Ref": "AWS::AccountId"
+                      },
+                      ":log-group:/aws/bedrock-agentcore/runtimes/",
+                      {
+                        "Fn::GetAtt": [
+                          "SandboxAgentAgentRuntime103FF58A",
+                          "AgentRuntimeId"
+                        ]
+                      },
+                      "-DEFAULT:*:log-stream/*"
+                    ]
+                  ]
                 }
               ]
             },
@@ -44789,7 +45668,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "DESTINATION_PREFIX": "isb-archive",
@@ -44815,6 +45694,36 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
                   },
                   {
                     "Ref": "ISBLogGroupCustomResources63629E09"
+                  },
+                  {
+                    "Ref": "SandboxAgentAgentWebSocketToSqsLogGroup1360E434"
+                  },
+                  {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "/aws/apigateway/",
+                        {
+                          "Ref": "SandboxAgentAgentWebSocketToSqsWebSocketApiAgentWebSocketToSqsFF6923B5"
+                        },
+                        "/prod"
+                      ]
+                    ]
+                  },
+                  {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "/aws/bedrock-agentcore/runtimes/",
+                        {
+                          "Fn::GetAtt": [
+                            "SandboxAgentAgentRuntime103FF58A",
+                            "AgentRuntimeId"
+                          ]
+                        },
+                        "-DEFAULT"
+                      ]
+                    ]
                   }
                 ]
               ]
@@ -45177,7 +46086,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "PreTokenGeneration",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "INTERMEDIATE_ROLE_ARN": {
@@ -45421,7 +46330,7 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR"
           }
@@ -45742,10 +46651,11 @@ exports[`IsbComputeStack Snapshot > matches the snapshot 1`] = `
       "context": {
         "solutionName": "innovation-sandbox-on-aws",
         "solutionId": "SO0284",
-        "version": "v1.4.1",
+        "version": "v1.4.2",
         "publicEcrRegistry": "public.ecr.aws/aws-solutions",
-        "publicEcrTag": "v1.4.1",
+        "publicEcrTag": "v1.4.2",
         "privateSandboxAgentRuntimeEcrRepo": "isb-sandbox-agent-runtime-test",
+        "deploymentMethod": "cloudformation_s3",
         "deploymentMode": "prod",
         "stackPrefix": "InnovationSandbox",
         "cloudWatchLogRetentionInDays": 90,
@@ -46198,11 +47108,36 @@ exports[`IsbDataStack Snapshot > matches the snapshot 1`] = `
                 "kms:ReEncrypt*",
                 "kms:GenerateDataKey*"
               ],
+              "Condition": {
+                "ArnLike": {
+                  "kms:EncryptionContext:aws:logs:arn": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        "arn:",
+                        {
+                          "Ref": "AWS::Partition"
+                        },
+                        ":logs:",
+                        {
+                          "Ref": "AWS::Region"
+                        },
+                        ":",
+                        {
+                          "Ref": "AWS::AccountId"
+                        },
+                        ":log-group:*"
+                      ]
+                    ]
+                  }
+                }
+              },
               "Effect": "Allow",
               "Principal": {
                 "Service": "logs.amazonaws.com"
               },
-              "Resource": "*"
+              "Resource": "*",
+              "Sid": "AllowCloudWatchLogsInThisAccount"
             }
           ],
           "Version": "2012-10-17"
@@ -48073,7 +49008,7 @@ exports[`IsbDataStack Snapshot > matches the snapshot 1`] = `
         "Environment": {
           "Variables": {
             "NODE_OPTIONS": "--enable-source-maps",
-            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.1",
+            "USER_AGENT_EXTRA": "AwsSolution/SO0284/v1.4.2",
             "POWERTOOLS_SERVICE_NAME": "innovation-sandbox",
             "AWS_XRAY_CONTEXT_MISSING": "IGNORE_ERROR",
             "APP_CONFIG_APPLICATION_ID": {
@@ -48589,10 +49524,11 @@ exports[`IsbDataStack Snapshot > matches the snapshot 1`] = `
       "context": {
         "solutionName": "innovation-sandbox-on-aws",
         "solutionId": "SO0284",
-        "version": "v1.4.1",
+        "version": "v1.4.2",
         "publicEcrRegistry": "public.ecr.aws/aws-solutions",
-        "publicEcrTag": "v1.4.1",
+        "publicEcrTag": "v1.4.2",
         "privateSandboxAgentRuntimeEcrRepo": "isb-sandbox-agent-runtime-test",
+        "deploymentMethod": "source",
         "deploymentMode": "prod",
         "stackPrefix": "InnovationSandbox",
         "cloudWatchLogRetentionInDays": 90,

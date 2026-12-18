@@ -1,10 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { PrincipalCacheSyncEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/principal-cache-sync-environment.js";
-import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
-import { mockContext } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
-import { bulkStubEnv } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
+import type { ResourceGroupsTaggingAPIClient } from "@aws-sdk/client-resource-groups-tagging-api";
+
 import {
   afterAll,
   beforeAll,
@@ -15,6 +13,31 @@ import {
   vi,
 } from "vitest";
 
+import { PrincipalCacheSyncEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/principal-cache-sync-environment.js";
+import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
+import { mockContext } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
+import { bulkStubEnv } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
+
+const mockAssumeRole = vi.hoisted(() =>
+  vi.fn(
+    ({
+      params,
+    }: {
+      params: { RoleArn: string };
+      masterCredentials?: unknown;
+    }) =>
+      async () => {
+        throw new Error(`Cannot assume ${params.RoleArn}`);
+      },
+  ),
+);
+vi.mock("@aws-sdk/credential-providers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@aws-sdk/credential-providers")>()),
+  fromTemporaryCredentials: mockAssumeRole,
+}));
+
+const ORG_MGT_ROLE_ARN =
+  "arn:aws:iam::210987654321:role/InnovationSandbox-test-OrgMgtRole";
 const INSTANCE_ID = "ins-0123456789abcdef";
 const IDC_ACCOUNT_ID = "123456789012";
 const permissionSetArn = (id: string) =>
@@ -43,6 +66,7 @@ const idcConfig = {
 
 const testEnv = generateSchemaData(PrincipalCacheSyncEnvironmentSchema, {
   IDC_ACCOUNT_ID,
+  ORG_MGT_ROLE_ARN,
   ISB_NAMESPACE: "test",
 });
 const testContext = mockContext(testEnv);
@@ -154,7 +178,10 @@ beforeAll(async () => {
   // Mock cross-account credentials
   vi.doMock(
     "@amzn/innovation-sandbox-commons/utils/cross-account-roles.js",
-    () => ({
+    async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("@amzn/innovation-sandbox-commons/utils/cross-account-roles.js")
+      >()),
       fromTemporaryIsbIdcCredentials: vi.fn().mockReturnValue({}),
     }),
   );
@@ -207,6 +234,37 @@ afterAll(() => {
 });
 
 describe("PrincipalCacheSyncHandler", () => {
+  it("uses the management-account role for scheduled tag discovery after an IDC event", async () => {
+    await handler(
+      permissionSetEvent("UpdatePermissionSet", {
+        instanceArn: idcConfig.ssoInstanceArn,
+        permissionSetArn: permissionSetArn(CUSTOM_PERMISSION_SET_ID),
+      }),
+      testContext,
+    );
+    expect(mockAssumeRole).not.toHaveBeenCalled();
+    expect(mockIdcService.getPermissionSet).toHaveBeenCalled();
+
+    mockIdcService.listRegisteredPermissionSets.mockImplementationOnce(
+      (_namespace: string, client: ResourceGroupsTaggingAPIClient) =>
+        client.config.credentials(),
+    );
+    await expect(handler({ source: "scheduled" }, testContext)).rejects.toThrow(
+      `Cannot assume ${ORG_MGT_ROLE_ARN}`,
+    );
+    expect(
+      mockPrincipalStore.batchDeletePermissionSetCacheItemsBySk,
+    ).not.toHaveBeenCalled();
+    expect(mockAssumeRole).toHaveBeenCalledTimes(2);
+    const [intermediate, management] = mockAssumeRole.mock.calls;
+    expect(intermediate![0].params.RoleArn).toBe(testEnv.INTERMEDIATE_ROLE_ARN);
+    expect(management![0].params.RoleArn).toBe(ORG_MGT_ROLE_ARN);
+    expect(management![0].masterCredentials).toBe(
+      mockAssumeRole.mock.results[0]!.value,
+    );
+    expect(management![0].params).not.toHaveProperty("Policy");
+  });
+
   describe("permission set events", () => {
     it("writes a permission set tagged during creation without running the hourly sync", async () => {
       mockIdcService.getPermissionSet.mockResolvedValue({

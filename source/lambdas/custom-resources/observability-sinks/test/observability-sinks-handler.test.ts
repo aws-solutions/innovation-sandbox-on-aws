@@ -364,6 +364,36 @@ describe("Custom::ObservabilitySinks create", () => {
     ).toEqual([]);
   });
 
+  it("calls OAM only in the managed regions, so an unmanaged us-east-1 is never contacted", async () => {
+    const contacted = new Set<string>();
+    const record = <T>(answer: (region: string) => T) =>
+      perRegion((region) => {
+        contacted.add(region);
+        return answer(region);
+      });
+    oamMock.on(ListSinksCommand).callsFake(record(() => ({ Items: [] })));
+    oamMock
+      .on(CreateSinkCommand)
+      .callsFake(record((region) => ({ Arn: sinkArn(region) })));
+    oamMock.on(PutSinkPolicyCommand).callsFake(record(() => ({})));
+    oamMock.on(GetSinkPolicyCommand).callsFake(
+      record(() => ({
+        Policy: policyFor({ namespace: baseProperties.namespace }),
+      })),
+    );
+    oamMock.on(DeleteSinkCommand).callsFake(record(() => ({})));
+
+    const result = await handler(
+      createEvent({ ...baseProperties, managedRegions: ["eu-west-1"] }),
+      mockContext(testEnv),
+    );
+
+    expect([...contacted]).toEqual(["eu-west-1"]);
+    expect(result.Data).toEqual({
+      [SINK_IDS_JSON_ATTRIBUTE]: sinkIdsJson("eu-west-1"),
+    });
+  });
+
   it("writes the partition into the execution-role condition", async () => {
     await handler(
       createEvent({

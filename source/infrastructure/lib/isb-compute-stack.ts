@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 import { SES_IDENTITY_ARN_REGEX } from "@amzn/innovation-sandbox-shared/utils/ses-identity-arn.js";
-import { Stack, type StackProps } from "aws-cdk-lib";
+import { cx_api as cxapi, Stack, type StackProps } from "aws-cdk-lib";
 import { Construct } from "constructs";
 
 import {
@@ -31,6 +31,10 @@ export class IsbComputeStack extends Stack {
 
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id, props);
+    // Rules targeting KMS-encrypted SQS queues grant events.amazonaws.com
+    // only for this account (aws:SourceAccount) on the queue and key policies.
+    // Set here so the deployed app and the snapshot tests synthesize the same.
+    this.node.setContext(cxapi.EVENTS_TARGET_QUEUE_SAME_ACCOUNT, true);
 
     /* solution input parameters go here*/
     const namespaceParam = new NamespaceParam(this);

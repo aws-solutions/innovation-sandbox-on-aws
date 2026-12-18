@@ -87,7 +87,7 @@ async function summarizeDeployment(
     numM2mClients,
     blueprints,
     accountPool,
-    scpMetrics,
+    accountPoolConfigMetrics,
     multiUserLeases,
     dailyApiCallsByAuthType,
     predictiveBudget,
@@ -99,7 +99,7 @@ async function summarizeDeployment(
     collectM2mClientCount(env),
     collectBlueprints(env),
     collectAccountPool(env),
-    collectScpMetrics(env),
+    collectAccountPoolConfigMetrics(env),
     collectMultiUserLeases(leaseTemplates, assignmentsPromise),
     collectApiCallMix(env),
     collectPredictiveBudget(leaseTemplates, activeLeasesPromise),
@@ -119,6 +119,7 @@ async function summarizeDeployment(
 
   logger.info("ISB Deployment Summary", {
     logDetailType: "DeploymentSummary",
+    deploymentMethod: env.DEPLOYMENT_METHOD,
     numM2mClients,
     numLeaseTemplates: leaseTemplates.length,
     numLeaseTemplatesWithBlueprint: leaseTemplates.filter(
@@ -163,7 +164,7 @@ async function summarizeDeployment(
       sandboxSpacesEnabled: context.globalConfig.agent.sandboxSpacesEnabled,
     },
     accountPool,
-    ...scpMetrics,
+    ...accountPoolConfigMetrics,
     ...multiUserLeases,
     dailyApiCallsByAuthType,
     predictiveBudget,
@@ -295,22 +296,37 @@ function collectAccountPool(env: DeploymentSummaryLambdaEnvironment) {
   );
 }
 
-function collectScpMetrics(env: DeploymentSummaryLambdaEnvironment) {
-  return collectMetric(
+async function collectAccountPoolConfigMetrics(
+  env: DeploymentSummaryLambdaEnvironment,
+) {
+  const config = await collectMetric(
+    logger,
+    "accountPoolConfig",
+    DEFAULT_TIMEOUT_MS,
+    undefined,
+    () => IsbServices.accountPoolStackConfigStore(env).get(),
+  );
+  const emptyScpMetrics = {
+    additionalAllowedServicesList: [],
+    bedrockInferenceProfilePatternsList: [],
+  };
+  if (!config) {
+    return { isbManagedRegions: [], ...emptyScpMetrics };
+  }
+
+  const scpMetrics = await collectMetric(
     logger,
     "scpMetrics",
     DEFAULT_TIMEOUT_MS,
-    {
-      additionalAllowedServicesList: [],
-      bedrockInferenceProfilePatternsList: [],
-    },
-    async () =>
-      getScpMetrics(
-        logger,
-        await IsbServices.accountPoolStackConfigStore(env).get(),
-        IsbClients.accessAnalyzer(env),
-      ),
+    emptyScpMetrics,
+    () => getScpMetrics(logger, config, IsbClients.accessAnalyzer(env)),
   );
+  return {
+    isbManagedRegions: config.isbManagedRegions.filter(
+      (region) => region.length > 0,
+    ),
+    ...scpMetrics,
+  };
 }
 
 function collectPredictiveBudget(
