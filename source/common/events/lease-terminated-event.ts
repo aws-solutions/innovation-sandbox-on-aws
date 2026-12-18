@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import z from "zod";
 
-import { PersistedMonitoredLease } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
+import {
+  effectiveLeaseDurationInHours,
+  PersistedMonitoredLease,
+} from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
 import { EventDetailTypes } from "@amzn/innovation-sandbox-commons/events/index.js";
 import { IsbEvent } from "@amzn/innovation-sandbox-commons/sdk-clients/event-bridge-client.js";
 import {
@@ -130,16 +133,15 @@ export function getLeaseTerminatedReason(
   budgetTotalSpend = 0,
 ): LeaseTerminatedReason {
   switch (expiredStatus) {
-    case "Expired":
-      if (lease.leaseDurationInHours === undefined) {
+    case "Expired": {
+      const leaseDurationInHours = effectiveLeaseDurationInHours(lease);
+      if (leaseDurationInHours === undefined) {
         throw new Error(
           "Lease duration is expected to be defined for this flow.",
         );
       }
-      return {
-        type: "Expired",
-        leaseDurationInHours: lease.leaseDurationInHours,
-      };
+      return { type: "Expired", leaseDurationInHours };
+    }
     case "BudgetExceeded":
       return {
         type: "BudgetExceeded",

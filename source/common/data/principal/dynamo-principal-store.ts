@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Logger } from "@aws-lambda-powertools/logger";
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import {
   BatchGetCommand,
   DeleteCommand,
@@ -26,10 +25,7 @@ import {
   base64EncodeCompositeKey,
   decodePageIdentifier,
 } from "@amzn/innovation-sandbox-commons/data/encoding.js";
-import {
-  BatchUnprocessedItemsError,
-  ItemAlreadyExists,
-} from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { BatchUnprocessedItemsError } from "@amzn/innovation-sandbox-commons/data/errors.js";
 import { withUpdatedMetadata } from "@amzn/innovation-sandbox-commons/data/metadata.js";
 import type { PersistedPermissionSetCacheItem } from "@amzn/innovation-sandbox-commons/data/permission-set/permission-set.js";
 import {
@@ -47,13 +43,14 @@ import {
   principalPk,
   userPk,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal-dynamodb-keys.js";
-
 import type {
   DeleteAssignmentProps,
-  DeleteAssignmentsByLeasePrincipalProps,
+  FindAssignmentProps,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal-store.js";
 import { PrincipalStore } from "@amzn/innovation-sandbox-commons/data/principal/principal-store.js";
 import {
+  AssignmentSchemaVersion,
+  isActiveAssignment,
   PersistedAssignment,
   PersistedAssignmentLeaseIndexKeySchema,
   PersistedAssignmentSchema,
@@ -71,9 +68,12 @@ import {
   PRINCIPAL_CACHE_PK,
   PRINCIPAL_CACHE_USER_SK_PREFIX,
   PrincipalSchemaVersion,
+  type GroupAssignmentInput,
+  type UserAssignmentInput,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal.js";
 import {
   batchWriteWithRetry,
+  buildExpectedFieldsCondition,
   chunk,
   parseResults,
   parseSingleItemResult,
@@ -82,9 +82,34 @@ import {
   withMetadata,
 } from "@amzn/innovation-sandbox-commons/data/utils.js";
 import { LogPatterns } from "@amzn/innovation-sandbox-commons/observability/logging.js";
+import {
+  datetimeAsString,
+  parseDatetime,
+} from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
 import type { PrincipalType } from "@amzn/innovation-sandbox-shared/types/principal.js";
 
 const logger = new Logger({ serviceName: "DynamoPrincipalStore" });
+
+// Legacy rows may have no metadata. Compare the snapshot for every transition and purge.
+function assignmentWriteCondition(
+  snapshot: Pick<PersistedAssignment, "meta">,
+  operation: "update" | "delete",
+) {
+  const expected = buildExpectedFieldsCondition({
+    meta: snapshot.meta,
+  });
+  const matches = expected.conditionExpression;
+  return {
+    ConditionExpression:
+      operation === "update"
+        ? `attribute_exists(pk) AND ${matches}`
+        : `attribute_not_exists(pk) OR (${matches})`,
+    ExpressionAttributeNames: expected.expressionAttributeNames,
+    ...(Object.keys(expected.expressionAttributeValues).length > 0 && {
+      ExpressionAttributeValues: expected.expressionAttributeValues,
+    }),
+  };
+}
 
 export class DynamoPrincipalStore extends PrincipalStore {
   private readonly tableName: string;
@@ -99,50 +124,114 @@ export class DynamoPrincipalStore extends PrincipalStore {
     this.ddbClient = props.client;
   }
 
-  @validateItem(PersistedUserAssignmentSchema)
-  @withMetadata(PrincipalSchemaVersion)
-  public override async createUserAssignment(
-    assignment: PersistedUserAssignment,
-  ): Promise<PersistedUserAssignment> {
-    try {
-      await this.ddbClient.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: removeNullFieldsForDynamoDB(assignment),
-          ConditionExpression:
-            "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-        }),
-      );
-      return assignment;
-    } catch (error: unknown) {
-      if (error instanceof ConditionalCheckFailedException) {
-        throw new ItemAlreadyExists("User assignment already exists.");
-      }
-      throw error;
+  public override async saveAssignmentState(
+    next: PersistedAssignment,
+    previous?: PersistedAssignment,
+  ): Promise<PersistedAssignment> {
+    if (previous && (previous.pk !== next.pk || previous.sk !== next.sk)) {
+      throw new Error("Assignment transition cannot change its key");
     }
+    const item = PersistedAssignmentSchema.parse(
+      withUpdatedMetadata(next, AssignmentSchemaVersion),
+    );
+    // Two writes can share a clock tick. Advance the existing optimistic-lock timestamp
+    // even on a same-state retry, so a stale worker cannot purge the newer row.
+    const priorTime = previous?.meta?.lastEditTime
+      ? parseDatetime(previous.meta.lastEditTime)
+      : undefined;
+    if (
+      priorTime?.isValid &&
+      item.meta?.lastEditTime &&
+      parseDatetime(item.meta.lastEditTime) <= priorTime
+    ) {
+      item.meta.lastEditTime = datetimeAsString(
+        priorTime.plus({ milliseconds: 1 }),
+      );
+    }
+    await this.ddbClient.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: removeNullFieldsForDynamoDB(item),
+        ...(previous
+          ? assignmentWriteCondition(previous, "update")
+          : { ConditionExpression: "attribute_not_exists(pk)" }),
+      }),
+    );
+    return item;
   }
 
-  @validateItem(PersistedGroupAssignmentSchema)
-  @withMetadata(PrincipalSchemaVersion)
-  public override async createGroupAssignment(
-    assignment: PersistedGroupAssignment,
-  ): Promise<PersistedGroupAssignment> {
-    try {
-      await this.ddbClient.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: removeNullFieldsForDynamoDB(assignment),
-          ConditionExpression:
-            "attribute_not_exists(pk) AND attribute_not_exists(sk)",
-        }),
-      );
-      return assignment;
-    } catch (error: unknown) {
-      if (error instanceof ConditionalCheckFailedException) {
-        throw new ItemAlreadyExists("Group assignment already exists.");
+  public override async getCleanupAssignments(
+    accountId: string,
+    currentLeaseId?: string,
+  ): Promise<PersistedAssignment[]> {
+    if (!currentLeaseId) return [];
+
+    const rows: PersistedAssignment[] = [];
+    const pages = paginateQuery(
+      { client: this.ddbClient },
+      {
+        TableName: this.tableName,
+        IndexName: "LeaseIndex",
+        KeyConditionExpression: "#leaseId = :leaseId",
+        // A reset lease can be reapproved on another account. Older rows have no account ID.
+        FilterExpression:
+          "attribute_not_exists(#account) OR #account = :account",
+        ExpressionAttributeNames: {
+          "#leaseId": "leaseId",
+          "#account": "accountId",
+        },
+        ExpressionAttributeValues: {
+          ":leaseId": currentLeaseId,
+          ":account": accountId,
+        },
+      },
+    );
+    for await (const page of pages) {
+      for (const item of page.Items ?? []) {
+        const row = PersistedAssignmentSchema.parse(item);
+        if (row.accountId && row.accountId !== accountId)
+          throw new Error("Assignment belongs to a different sandbox account");
+        // LeaseIndex can still return a deleted or superseded row on a cleanup retry.
+        const current = await this.readCurrentCleanupAssignment(
+          row,
+          accountId,
+          currentLeaseId,
+        );
+        if (current) rows.push(current);
       }
-      throw error;
     }
+    return rows;
+  }
+
+  public override async hasRemainingCleanupAssignments(
+    accountId: string,
+    currentLeaseId?: string,
+  ): Promise<boolean> {
+    const assignments = await this.getCleanupAssignments(
+      accountId,
+      currentLeaseId,
+    );
+    return assignments.length > 0;
+  }
+
+  private async readCurrentCleanupAssignment(
+    { pk, sk }: Pick<PersistedAssignment, "pk" | "sk">,
+    accountId: string,
+    leaseId: string,
+  ): Promise<PersistedAssignment | undefined> {
+    const { Item } = await this.ddbClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk, sk },
+        ConsistentRead: true,
+      }),
+    );
+    if (!Item) return undefined;
+    const row = PersistedAssignmentSchema.parse(Item);
+    return row.leaseId === leaseId &&
+      (!row.accountId || row.accountId === accountId)
+      ? row
+      : undefined;
   }
 
   /**
@@ -156,10 +245,15 @@ export class DynamoPrincipalStore extends PrincipalStore {
     const result = await this.ddbClient.send(
       new GetCommand({
         TableName: this.tableName,
+        ConsistentRead: true,
         Key: { pk: userPk(userId), sk: leaseSk(leaseId) },
       }),
     );
-    return parseSingleItemResult(result.Item, PersistedUserAssignmentSchema);
+    const parsed = parseSingleItemResult(
+      result.Item,
+      PersistedUserAssignmentSchema,
+    );
+    return parsed.result && !isActiveAssignment(parsed.result) ? {} : parsed;
   }
 
   /**
@@ -173,16 +267,31 @@ export class DynamoPrincipalStore extends PrincipalStore {
     const result = await this.ddbClient.send(
       new GetCommand({
         TableName: this.tableName,
+        ConsistentRead: true,
         Key: { pk: groupPk(groupId), sk: leaseSk(leaseId) },
       }),
     );
-    return parseSingleItemResult(result.Item, PersistedGroupAssignmentSchema);
+    const parsed = parseSingleItemResult(
+      result.Item,
+      PersistedGroupAssignmentSchema,
+    );
+    return parsed.result && !isActiveAssignment(parsed.result) ? {} : parsed;
   }
 
   /**
-   * Returns every legacy and tuple-keyed assignment for one principal and lease.
+   * Returns active legacy and tuple-keyed assignments for one principal and lease.
    */
   public override async getAssignmentsForPrincipalAndLease(props: {
+    principalId: string;
+    principalType: PrincipalType;
+    leaseId: string;
+  }): Promise<PersistedAssignment[]> {
+    return (await this.readPrincipalLeaseRows(props)).filter(
+      isActiveAssignment,
+    );
+  }
+
+  private async readPrincipalLeaseRows(props: {
     principalId: string;
     principalType: PrincipalType;
     leaseId: string;
@@ -205,7 +314,8 @@ export class DynamoPrincipalStore extends PrincipalStore {
       items.push(...(page.Items ?? []));
     }
 
-    const { result } = parseResults(items, PersistedAssignmentSchema);
+    const { result, error } = parseResults(items, PersistedAssignmentSchema);
+    if (error) throw new Error(error);
     return result;
   }
 
@@ -214,19 +324,22 @@ export class DynamoPrincipalStore extends PrincipalStore {
    * suffix-less legacy record representing the immutable built-in permission
    * set rather than the lease's configurable default.
    */
-  public override async findAssignment(props: {
-    principalId: string;
-    principalType: PrincipalType;
-    leaseId: string;
-    permissionSetArn?: string;
-    builtInPermissionSetArn?: string;
-  }): Promise<PersistedAssignment | undefined> {
-    const records = await this.getAssignmentsForPrincipalAndLease(props);
+  public override async findAssignment(
+    props: FindAssignmentProps,
+  ): Promise<PersistedAssignment | undefined> {
+    const records = await this.getMatchingAssignmentRows(props);
+    return records.find(isActiveAssignment);
+  }
+
+  public override async getMatchingAssignmentRows(
+    props: FindAssignmentProps,
+  ): Promise<PersistedAssignment[]> {
+    const rows = await this.readPrincipalLeaseRows(props);
     return this.matchByPermissionSet(
-      records,
+      rows,
       props.permissionSetArn,
       props.builtInPermissionSetArn,
-    )[0];
+    );
   }
 
   private matchByPermissionSet(
@@ -258,30 +371,43 @@ export class DynamoPrincipalStore extends PrincipalStore {
   }
 
   public override async getAssignmentsForLease(props: {
+    allPages?: boolean;
     leaseId: string;
     pageIdentifier?: string;
     pageSize?: number;
   }): Promise<PaginatedQueryResult<PersistedAssignment>> {
     const { leaseId, pageIdentifier, pageSize } = props;
-    const result = await this.ddbClient.send(
-      new QueryCommand({
+    const pages = paginateQuery(
+      {
+        client: this.ddbClient,
+        pageSize,
+        startingToken: decodePageIdentifier(pageIdentifier, (decoded) =>
+          PersistedAssignmentLeaseIndexKeySchema.refine(
+            (cursor) => cursor.leaseId === leaseId,
+          ).parse(decoded),
+        ),
+      },
+      {
         TableName: this.tableName,
         IndexName: "LeaseIndex",
         KeyConditionExpression: "#leaseId = :leaseId",
         ExpressionAttributeNames: { "#leaseId": "leaseId" },
         ExpressionAttributeValues: { ":leaseId": leaseId },
-        ExclusiveStartKey: decodePageIdentifier(pageIdentifier, (decoded) =>
-          PersistedAssignmentLeaseIndexKeySchema.refine(
-            (cursor) => cursor.leaseId === leaseId,
-          ).parse(decoded),
-        ),
-        Limit: pageSize,
-      }),
+      },
     );
-    return {
-      ...parseResults(result.Items, PersistedAssignmentSchema),
-      nextPageIdentifier: base64EncodeCompositeKey(result.LastEvaluatedKey),
-    };
+    const result: PersistedAssignment[] = [];
+    for await (const page of pages) {
+      const parsed = parseResults(page.Items, PersistedAssignmentSchema);
+      result.push(...parsed.result.filter(isActiveAssignment));
+      if (!props.allPages || parsed.error) {
+        return {
+          ...parsed,
+          result,
+          nextPageIdentifier: base64EncodeCompositeKey(page.LastEvaluatedKey),
+        };
+      }
+    }
+    return { result, nextPageIdentifier: null };
   }
 
   public override async getDirectAssignmentsForUser(props: {
@@ -293,6 +419,7 @@ export class DynamoPrincipalStore extends PrincipalStore {
     const result = await this.ddbClient.send(
       new QueryCommand({
         TableName: this.tableName,
+        ConsistentRead: true,
         KeyConditionExpression: "#pk = :pk AND begins_with(#sk, :skPrefix)",
         ExpressionAttributeNames: { "#pk": "pk", "#sk": "sk" },
         ExpressionAttributeValues: {
@@ -307,8 +434,10 @@ export class DynamoPrincipalStore extends PrincipalStore {
         Limit: pageSize,
       }),
     );
+    const parsed = parseResults(result.Items, PersistedUserAssignmentSchema);
     return {
-      ...parseResults(result.Items, PersistedUserAssignmentSchema),
+      ...parsed,
+      result: parsed.result.filter(isActiveAssignment),
       nextPageIdentifier: base64EncodeCompositeKey(result.LastEvaluatedKey),
     };
   }
@@ -342,9 +471,8 @@ export class DynamoPrincipalStore extends PrincipalStore {
   }
 
   /**
-   * @deprecated Assignment identity now includes the permission set. Use
-   * {@link deleteAssignmentsByLeasePrincipal}; omit `permissionSetArn` to delete every
-   * assignment for the principal and lease.
+   * @deprecated Deletes only the legacy lease key. Use {@link deleteAssignment}
+   * with the stored sort key for an assignment found during cleanup.
    */
   public override async deleteUserAssignment(
     userId: string,
@@ -354,9 +482,8 @@ export class DynamoPrincipalStore extends PrincipalStore {
   }
 
   /**
-   * @deprecated Assignment identity now includes the permission set. Use
-   * {@link deleteAssignmentsByLeasePrincipal}; omit `permissionSetArn` to delete every
-   * assignment for the principal and lease.
+   * @deprecated Deletes only the legacy lease key. Use {@link deleteAssignment}
+   * with the stored sort key for an assignment found during cleanup.
    */
   public override async deleteGroupAssignment(
     groupId: string,
@@ -375,6 +502,17 @@ export class DynamoPrincipalStore extends PrincipalStore {
       throw new Error(`Invalid assignment sort key: ${props.sk}`);
     }
 
+    if (props.expectedState) {
+      const result = await this.ddbClient.send(
+        new DeleteCommand({
+          TableName: this.tableName,
+          Key: { pk: principalPk(props), sk: props.sk },
+          ReturnValues: "ALL_OLD",
+          ...assignmentWriteCondition(props.expectedState, "delete"),
+        }),
+      );
+      return result.Attributes !== undefined;
+    }
     const expected =
       "expectedLastEditTime" in props
         ? { lastEditTime: props.expectedLastEditTime }
@@ -385,43 +523,6 @@ export class DynamoPrincipalStore extends PrincipalStore {
       expected,
     );
     return deleted !== undefined;
-  }
-
-  /**
-   * Deletes assignments matching a principal and lease, optionally narrowed to
-   * a permission set. Omitting the permission-set ARN deletes every assignment
-   * for the principal and lease.
-   */
-  public override async deleteAssignmentsByLeasePrincipal(
-    props: DeleteAssignmentsByLeasePrincipalProps,
-  ): Promise<number> {
-    const records = await this.getAssignmentsForPrincipalAndLease(props);
-    const targets = this.matchByPermissionSet(
-      records,
-      props.permissionSetArn,
-      props.builtInPermissionSetArn,
-    );
-
-    let deletedCount = 0;
-    for (const target of targets) {
-      try {
-        const deleted = await this.deleteAssignment({
-          principalId: props.principalId,
-          principalType: props.principalType,
-          sk: target.sk,
-          expectedLastEditTime: target.meta?.lastEditTime,
-        });
-        if (deleted) {
-          deletedCount++;
-        }
-      } catch (error: unknown) {
-        if (!(error instanceof ConditionalCheckFailedException)) {
-          throw error;
-        }
-      }
-    }
-
-    return deletedCount;
   }
 
   private async deleteAssignmentByKey(
@@ -468,7 +569,7 @@ export class DynamoPrincipalStore extends PrincipalStore {
    * method will silently overwrite existing records.
    */
   public override async batchPutAssignments(
-    assignments: PersistedAssignment[],
+    assignments: (UserAssignmentInput | GroupAssignmentInput)[],
   ): Promise<void> {
     if (assignments.length === 0) return;
     if (assignments.length > 25) {
@@ -477,10 +578,12 @@ export class DynamoPrincipalStore extends PrincipalStore {
       );
     }
 
-    const enrichedAssignments = assignments.map((assignment) => {
-      PersistedAssignmentSchema.parse(assignment);
-      return withUpdatedMetadata(assignment, PrincipalSchemaVersion);
-    });
+    const enrichedAssignments = assignments.map((assignment) =>
+      withUpdatedMetadata(
+        PersistedAssignmentSchema.parse(assignment),
+        AssignmentSchemaVersion,
+      ),
+    );
 
     await batchWriteWithRetry({
       client: this.ddbClient,
@@ -566,7 +669,7 @@ export class DynamoPrincipalStore extends PrincipalStore {
             const result = await this.ddbClient.send(
               new BatchGetCommand({
                 RequestItems: {
-                  [this.tableName]: { Keys: pendingKeys },
+                  [this.tableName]: { Keys: pendingKeys, ConsistentRead: true },
                 },
               }),
             );
@@ -596,7 +699,7 @@ export class DynamoPrincipalStore extends PrincipalStore {
       allRawItems,
       PersistedGroupAssignmentSchema,
     );
-    return result;
+    return result.filter(isActiveAssignment);
   }
 
   /**
@@ -905,7 +1008,7 @@ export class DynamoPrincipalStore extends PrincipalStore {
     );
 
     return {
-      result: parsed,
+      result: parsed.filter(isActiveAssignment),
       nextPageIdentifier: base64EncodeCompositeKey(result.LastEvaluatedKey),
     };
   }

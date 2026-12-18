@@ -1,11 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-import { ValidationException } from "@amzn/innovation-sandbox-commons/data/global-config/global-config-utils.js";
-import { AssignmentWorkerEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/assignment-worker-environment.js";
-import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
-import { mockContext } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
-import { bulkStubEnv } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
+
 import type { SQSEvent } from "aws-lambda";
+
 import {
   afterAll,
   beforeAll,
@@ -15,6 +12,13 @@ import {
   it,
   vi,
 } from "vitest";
+
+import { ValidationException } from "@amzn/innovation-sandbox-commons/data/global-config/global-config-utils.js";
+import { AssignmentGrantDeniedError } from "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js";
+import { AssignmentWorkerEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/assignment-worker-environment.js";
+import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
+import { mockContext } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
+import { bulkStubEnv } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
 
 const MAX_RECEIVE_COUNT = 3;
 const testEnv = {
@@ -57,6 +61,7 @@ beforeAll(async () => {
   vi.doMock(
     "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js",
     () => ({
+      AssignmentGrantDeniedError,
       resolveAssignmentAction: mockResolveAssignmentAction,
       processAssignment: mockProcessAssignment,
     }),
@@ -201,15 +206,43 @@ describe("action handling", () => {
     },
   );
 
-  it("retries a policy rejection only if reporting the task failure fails", async () => {
+  it("reports a denied Identity Center grant on the first receive and acknowledges the message", async () => {
     mockResolveAssignmentAction.mockResolvedValue("GRANT");
-    mockProcessAssignment.mockRejectedValue(
-      new ValidationException("Permission set is not registered"),
+    const denial = new AssignmentGrantDeniedError(
+      new Error("Not authorized to create the assignment"),
     );
-    mockSfnSend.mockRejectedValueOnce(new Error("callback unavailable"));
+    mockProcessAssignment.mockRejectedValueOnce(denial);
+
     const result = await handler(createSqsEvent(createMessage()), testContext);
-    expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-0" }]);
+
+    expect(sfnCommandInputs()).toEqual([
+      {
+        taskToken: "task-token-1",
+        error: denial.name,
+        cause: denial.message,
+      },
+    ]);
+    expect(result.batchItemFailures).toEqual([]);
   });
+
+  it.each([
+    new ValidationException("Permission set is not registered"),
+    new AssignmentGrantDeniedError(
+      new Error("Not authorized to create the assignment"),
+    ),
+  ])(
+    "retries when reporting a terminal $name to Step Functions fails",
+    async (error) => {
+      mockResolveAssignmentAction.mockResolvedValue("GRANT");
+      mockProcessAssignment.mockRejectedValueOnce(error);
+      mockSfnSend.mockRejectedValueOnce(new Error("callback unavailable"));
+      const result = await handler(
+        createSqsEvent(createMessage()),
+        testContext,
+      );
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: "msg-0" }]);
+    },
+  );
 
   it("retries a transient registration read failure without reporting success", async () => {
     mockResolveAssignmentAction.mockResolvedValue("GRANT");

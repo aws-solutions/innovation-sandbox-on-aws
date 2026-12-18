@@ -25,8 +25,12 @@ import {
 import baseMiddlewareBundle, {
   IsbLambdaContext,
 } from "@amzn/innovation-sandbox-commons/lambda/middleware/base-middleware-bundle.js";
+import { IsbClients } from "@amzn/innovation-sandbox-commons/sdk-clients/index.js";
 import { assertNever } from "@amzn/innovation-sandbox-commons/types/type-guards.js";
-import { fromTemporaryIsbIdcCredentials } from "@amzn/innovation-sandbox-commons/utils/cross-account-roles.js";
+import {
+  fromTemporaryIsbIdcCredentials,
+  fromTemporaryIsbOrgManagementCredentials,
+} from "@amzn/innovation-sandbox-commons/utils/cross-account-roles.js";
 import {
   calculateTtlInEpochSeconds,
   nowAsIsoDatetimeString,
@@ -349,10 +353,16 @@ async function syncPermissionSetCache(props: {
   const { env, idcService, principalStore, idcStackConfigStore } = props;
   logger.info("Starting permission set cache sync");
 
+  // Identity Center permission-set tags are indexed in the Organizations management account.
+  const taggingClient = IsbClients.resourceGroupsTaggingApi(
+    env,
+    fromTemporaryIsbOrgManagementCredentials(env),
+  );
+
   // Complete every IDC/config read before mutating the cache. If discovery
   // fails, the existing permission-set cache remains untouched.
   const [registeredPermissionSets, idcConfig] = await Promise.all([
-    idcService.listRegisteredPermissionSets(env.ISB_NAMESPACE),
+    idcService.listRegisteredPermissionSets(env.ISB_NAMESPACE, taggingClient),
     idcStackConfigStore.get(),
   ]);
 

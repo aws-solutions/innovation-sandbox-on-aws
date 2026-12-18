@@ -2,12 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Aws, CfnCondition, CfnOutput, Fn, Lazy, aws_ssm } from "aws-cdk-lib";
 import { ITable } from "aws-cdk-lib/aws-dynamodb";
-import {
-  Policy,
-  PolicyStatement,
-  Role,
-  ServicePrincipal,
-} from "aws-cdk-lib/aws-iam";
+import { Policy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import { LogGroup } from "aws-cdk-lib/aws-logs";
 import { Construct } from "constructs";
 
@@ -90,9 +85,7 @@ export class IsbComputeResources {
   constructor(scope: Construct, props: IsbComputeResourcesProps) {
     //init global log group for use by rest of solution
     const kmsKey = IsbKmsKeys.get(scope, props.namespace);
-    kmsKey.grantEncryptDecrypt(
-      new ServicePrincipal("logs.amazonaws.com", { region: Aws.REGION }),
-    );
+    IsbKmsKeys.grantCloudWatchLogs(kmsKey);
 
     IsbComputeResources.namespaceValue = props.namespace;
     IsbComputeResources.globalLogGroupValue = IsbLogGroups.globalLogGroup(
@@ -104,7 +97,7 @@ export class IsbComputeResources {
       props.namespace,
     );
 
-    kmsKey.grantEncryptDecrypt(new ServicePrincipal("events.amazonaws.com"));
+    IsbKmsKeys.grantServiceInThisAccount(kmsKey, "events.amazonaws.com");
     //log group initialized
 
     const deploymentUUID = new DeploymentUUID(scope, "DeploymentUUID", {
@@ -177,6 +170,7 @@ export class IsbComputeResources {
     });
 
     new PrincipalCacheSync(scope, "PrincipalCacheSync", {
+      orgMgtAccountId: props.orgMgtAccountId,
       namespace: props.namespace,
       idcAccountId: props.idcAccountId,
       eventBus: isbInternalCore.eventBus,

@@ -8,13 +8,6 @@ import { http, HttpResponse } from "msw";
 import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { showErrorToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
-import { useAddLeaseTemplate } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/hooks";
-import { AddLeaseTemplate } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/pages/AddLeaseTemplate";
-import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
-import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
-import { server } from "@amzn/innovation-sandbox-frontend/mocks/server";
-import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
 import {
   expectNoMonitoringMessage,
   expectNoMonitoringToggle,
@@ -25,6 +18,13 @@ import {
   expectSandboxSpacesGateNotice,
   SANDBOX_SPACES_GATE_OFF_UNUSED,
 } from "@amzn/innovation-sandbox-frontend-test/utils/sandboxSpacesGate";
+import { showErrorToast } from "@amzn/innovation-sandbox-frontend/components/Toast";
+import { useAddLeaseTemplate } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/hooks";
+import { AddLeaseTemplate } from "@amzn/innovation-sandbox-frontend/domains/leaseTemplates/pages/AddLeaseTemplate";
+import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
+import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
+import { server } from "@amzn/innovation-sandbox-frontend/mocks/server";
+import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
 
 const mockNavigate = vi.fn();
 const mockAddLeaseTemplate = vi.fn();
@@ -148,17 +148,24 @@ describe("AddLeaseTemplate", () => {
       expect(screen.getByLabelText("Name")).toBeInTheDocument();
     });
 
-    // Fill out the Basic Details
-    await user.type(screen.getByLabelText("Name"), "Test Template");
+    const wizard = createWrapper().findWizard()!;
+    const nextStep = async () => {
+      const button = wizard.findPrimaryButton().getElement();
+      expect(button).toHaveAccessibleName("Next");
+      await user.click(button);
+    };
 
-    await user.type(screen.getByLabelText(/Description/i), "Test Description");
+    await user.click(screen.getByLabelText("Name"));
+    await user.paste("Test Template");
+    await user.click(screen.getByLabelText(/Description/i));
+    await user.paste("Test Description");
 
     await user.click(screen.getByLabelText("Assignment only"));
 
     await user.click(screen.getByLabelText("Approval required"));
 
     // Navigate to Blueprint step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     await waitFor(() => {
       expect(
@@ -169,7 +176,7 @@ describe("AddLeaseTemplate", () => {
       ).toBeInTheDocument();
     });
     // Navigate to Access and sharing step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     await waitFor(() => {
       expect(screen.getByText("Add permission sets")).toBeInTheDocument();
@@ -182,7 +189,7 @@ describe("AddLeaseTemplate", () => {
     await options.onPermissionProfileStep?.();
 
     // Navigate to Sandbox Space step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     // Wait for the Sandbox Space step to mount before advancing.
     await waitFor(() => {
@@ -194,7 +201,7 @@ describe("AddLeaseTemplate", () => {
     });
 
     // Navigate to Budget step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     // Wait for the input field to be enabled after clicking the toggle
     await waitFor(() => {
@@ -210,7 +217,7 @@ describe("AddLeaseTemplate", () => {
     await options.onBudgetStep?.();
 
     // Navigate to Duration step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     // Wait for Duration step to be fully rendered
     await waitFor(() => {
@@ -224,7 +231,7 @@ describe("AddLeaseTemplate", () => {
     await options.onDurationStep?.();
 
     // Navigate to Cost reporting step
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
 
     // Wait for Cost reporting step to mount before advancing — the step contains
     // a Cloudscape Select whose Transition state takes a few frames to settle
@@ -236,7 +243,7 @@ describe("AddLeaseTemplate", () => {
     await options.onCostReportStep?.();
 
     // Navigate from Cost reporting to Review.
-    await user.click(screen.getByRole("button", { name: /next/i }));
+    await nextStep();
   };
 
   test("navigates back to lease templates page on cancel", async () => {

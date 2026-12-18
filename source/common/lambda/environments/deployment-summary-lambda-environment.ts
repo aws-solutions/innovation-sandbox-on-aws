@@ -3,10 +3,12 @@
 import { z } from "zod";
 
 import { BaseLambdaEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/base-lambda-environment.js";
+import { ReportedDeploymentMethodSchema } from "@amzn/innovation-sandbox-commons/observability/deployment-method.js";
 import { AwsAccountIdSchema } from "@amzn/innovation-sandbox-commons/utils/zod.js";
 
 export const DeploymentSummaryLambdaEnvironmentSchema =
   BaseLambdaEnvironmentSchema.extend({
+    DEPLOYMENT_METHOD: ReportedDeploymentMethodSchema,
     METRICS_URL: z.string(),
     SOLUTION_ID: z.string(),
     SOLUTION_VERSION: z.string(),

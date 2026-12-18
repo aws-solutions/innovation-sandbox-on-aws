@@ -4,6 +4,7 @@
 import { CleanupReasonSchema } from "@amzn/innovation-sandbox-commons/events/clean-account-request.js";
 import { BudgetExceededDetectedBySchema } from "@amzn/innovation-sandbox-commons/events/lease-budget-exceeded-alert.js";
 import { LeaseTerminatedReasonTypeSchema } from "@amzn/innovation-sandbox-commons/events/lease-terminated-event.js";
+import { ReportedDeploymentMethodSchema } from "@amzn/innovation-sandbox-commons/observability/deployment-method.js";
 import {
   AwsAccountIdSchema,
   enumErrorMap,
@@ -77,6 +78,7 @@ export const LeaseResetLogSchema = z.object({
 
 export const DeploymentSummaryLogSchema = z.object({
   logDetailType: z.literal("DeploymentSummary"),
+  deploymentMethod: ReportedDeploymentMethodSchema,
   numM2mClients: z.number().nonnegative(),
   numLeaseTemplates: z.number().nonnegative(),
   numLeaseTemplatesWithBlueprint: z.number().nonnegative(),
@@ -115,6 +117,7 @@ export const DeploymentSummaryLogSchema = z.object({
     cleanup: z.number().nonnegative(),
     quarantine: z.number().nonnegative(),
   }),
+  isbManagedRegions: z.array(z.string()).default([]),
   additionalAllowedServicesList: z.array(z.string()).default([]),
   bedrockInferenceProfilePatternsList: z.array(z.string()).default([]),
   numTemplatesWithSharing: z.number().nonnegative(),

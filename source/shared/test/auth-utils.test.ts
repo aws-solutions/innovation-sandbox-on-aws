@@ -5,11 +5,36 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildM2mSyntheticEmail,
+  getHighestRole,
   isAdminOrManager,
+  type IsbRole,
+  IsbRoleSchema,
   isSyntheticM2mEmail,
   parseRolesClaim,
   resolveEmailFromClaims,
 } from "../utils/auth-utils.js";
+
+describe("getHighestRole", () => {
+  it.each(IsbRoleSchema.options)(
+    "returns %s when it is the only role",
+    (role) => {
+      expect(getHighestRole([role])).toBe(role);
+    },
+  );
+
+  it.each<[IsbRole[], IsbRole]>([
+    [["Admin", "Manager", "User"], "Admin"],
+    [["User", "Manager", "Admin"], "Admin"],
+    [["User", "Manager"], "Manager"],
+    [["Manager", "User"], "Manager"],
+  ])("selects the highest role from %j", (roles, expected) => {
+    expect(getHighestRole(roles)).toBe(expected);
+  });
+
+  it("returns undefined when there are no roles", () => {
+    expect(getHighestRole([])).toBeUndefined();
+  });
+});
 
 describe("resolveEmailFromClaims", () => {
   it("returns email claim when present", () => {

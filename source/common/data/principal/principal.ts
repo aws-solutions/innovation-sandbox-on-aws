@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { z } from "zod";
 
 import {
@@ -21,6 +22,7 @@ import {
 } from "@amzn/innovation-sandbox-shared/types/principal.js";
 
 export const PrincipalSchemaVersion = 2;
+export const AssignmentSchemaVersion = 3;
 
 const PrincipalSupportedVersionsSchema = createVersionRangeSchema(
   1,
@@ -29,6 +31,10 @@ const PrincipalSupportedVersionsSchema = createVersionRangeSchema(
 
 const PrincipalItemWithMetadataSchema = createItemWithMetadataSchema(
   PrincipalSupportedVersionsSchema,
+);
+
+const AssignmentItemWithMetadataSchema = createItemWithMetadataSchema(
+  createVersionRangeSchema(1, AssignmentSchemaVersion),
 );
 
 const AssignmentSkSchema = z
@@ -67,6 +73,8 @@ export const PersistedGroupAssignmentKeySchema = z.strictObject({
 });
 
 type AssignmentKeyFields = {
+  status: AssignmentStatus;
+  accountId?: string;
   sk: string;
   leaseId: string;
   permissionSetArn?: string;
@@ -81,6 +89,15 @@ function validateAssignmentKeyFields(
     return;
   }
 
+  if (
+    assignment.status === "PENDING_GRANT" &&
+    (!assignment.accountId || !assignment.permissionSetArn)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      message: "A pending grant must identify its account and permission set",
+    });
+  }
   if (parsedSk.leaseId !== assignment.leaseId) {
     ctx.addIssue({
       code: "custom",
@@ -125,6 +142,17 @@ export const PersistedAssignmentLeaseIndexKeySchema = z
     }
   });
 
+export const AssignmentStatusSchema = z.enum([
+  "ACTIVE",
+  "INACTIVE",
+  "PENDING_GRANT",
+]);
+export type AssignmentStatus = z.infer<typeof AssignmentStatusSchema>;
+
+export function isActiveAssignment(row: { status: AssignmentStatus }): boolean {
+  return row.status === "ACTIVE";
+}
+
 /** Direct user-to-lease assignment record. */
 const PersistedUserAssignmentBaseSchema = z.strictObject({
   ...PersistedUserAssignmentKeySchema.shape,
@@ -138,7 +166,8 @@ const PersistedUserAssignmentBaseSchema = z.strictObject({
   permissionSetArn: PermissionSetArnSchema.optional(),
   addedBy: z.email(),
   addedDate: z.iso.datetime(),
-  ...PrincipalItemWithMetadataSchema.shape,
+  status: AssignmentStatusSchema.default("ACTIVE"),
+  ...AssignmentItemWithMetadataSchema.shape,
 });
 
 export const PersistedUserAssignmentSchema =
@@ -163,7 +192,8 @@ const PersistedGroupAssignmentBaseSchema = z.strictObject({
   permissionSetArn: PermissionSetArnSchema.optional(),
   addedBy: z.email(),
   addedDate: z.iso.datetime(),
-  ...PrincipalItemWithMetadataSchema.shape,
+  status: AssignmentStatusSchema.default("ACTIVE"),
+  ...AssignmentItemWithMetadataSchema.shape,
 });
 
 export const PersistedGroupAssignmentSchema =
@@ -189,6 +219,11 @@ export const PersistedGroupMembershipCacheSchema = z.strictObject({
   ttl: z.number().int().nonnegative(),
   ...PrincipalItemWithMetadataSchema.shape,
 });
+
+export type UserAssignmentInput = z.input<typeof PersistedUserAssignmentSchema>;
+export type GroupAssignmentInput = z.input<
+  typeof PersistedGroupAssignmentSchema
+>;
 
 export type PersistedUserAssignment = z.infer<
   typeof PersistedUserAssignmentSchema

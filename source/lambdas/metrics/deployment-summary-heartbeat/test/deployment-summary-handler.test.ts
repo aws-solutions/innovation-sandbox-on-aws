@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AccountPoolConfigSchema } from "@amzn/innovation-sandbox-commons/data/account-pool-stack-config/account-pool-stack-config.js";
 import { DeploymentSummaryLambdaEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/deployment-summary-lambda-environment.js";
 import { generateSchemaData } from "@amzn/innovation-sandbox-commons/test/generate-schema-data.js";
 import {
@@ -25,7 +26,10 @@ import {
 } from "vitest";
 
 const testEnv = {
-  ...generateSchemaData(DeploymentSummaryLambdaEnvironmentSchema),
+  ...generateSchemaData(
+    DeploymentSummaryLambdaEnvironmentSchema.omit({ DEPLOYMENT_METHOD: true }),
+  ),
+  DEPLOYMENT_METHOD: "cloudformation_s3" as const,
   SES_IDENTITY_ARN: "arn:aws:ses:us-east-1:111122223333:identity/example.com",
 };
 const mockedGlobalConfig = mockGlobalConfig();
@@ -54,6 +58,7 @@ const mockGetNotificationSnsSubscriptionCount = vi.fn();
 const mockSummarizeNotificationFailures = vi.fn();
 
 const mockLeaseTemplateStore = { findAll: vi.fn() };
+const mockAccountPoolConfigStore = { get: vi.fn() };
 const mockPrincipalStore = {
   listAllAssignments: vi.fn(),
 };
@@ -78,7 +83,7 @@ beforeAll(async () => {
       ),
       accountPoolStackConfigStore: vi
         .fn()
-        .mockReturnValue({ get: vi.fn().mockResolvedValue({}) }),
+        .mockReturnValue(mockAccountPoolConfigStore),
       principalStore: vi.fn().mockReturnValue(mockPrincipalStore),
       leaseStore: vi.fn().mockReturnValue(mockLeaseStore),
     },
@@ -135,6 +140,7 @@ beforeEach(() => {
   mockAppConfigMiddleware(mockedGlobalConfig, mockedReportingConfig);
   vi.clearAllMocks();
 
+  mockAccountPoolConfigStore.get.mockResolvedValue({ isbManagedRegions: [] });
   mockLeaseTemplateStore.findAll.mockResolvedValue({
     result: [
       { leaseTemplateId: "t1", blueprintId: "bp-1" },
@@ -216,6 +222,21 @@ describe("deployment-summary-handler", () => {
   const mockedContext = mockContext(testEnv);
   const scheduleEvent = createEventBridgeEvent("Scheduled Event", {});
 
+  it.each([undefined, "unknown"])(
+    "emits a heartbeat without an unrecognized or missing method (%s)",
+    async (value) => {
+      vi.stubEnv("DEPLOYMENT_METHOD", value);
+      await handler(scheduleEvent, mockedContext);
+      expect(Logger.prototype.info).toHaveBeenCalledWith(
+        "ISB Deployment Summary",
+        expect.objectContaining({
+          logDetailType: "DeploymentSummary",
+          deploymentMethod: undefined,
+        }),
+      );
+    },
+  );
+
   it("assembles the deployment summary from every collector", async () => {
     mockCountM2mClients.mockResolvedValue(7);
     mockSummarizeBlueprints.mockResolvedValue({
@@ -228,6 +249,9 @@ describe("deployment-summary-handler", () => {
       frozen: 1,
       cleanup: 0,
       quarantine: 2,
+    });
+    mockAccountPoolConfigStore.get.mockResolvedValue({
+      isbManagedRegions: ["eu-west-1", "us-east-2"],
     });
     mockGetScpMetrics.mockResolvedValue({
       additionalAllowedServicesList: ["sts:*"],
@@ -280,6 +304,7 @@ describe("deployment-summary-handler", () => {
       "ISB Deployment Summary",
       expect.objectContaining({
         logDetailType: "DeploymentSummary",
+        deploymentMethod: "cloudformation_s3",
         numM2mClients: 7,
         numLeaseTemplates: 2,
         numLeaseTemplatesWithBlueprint: 1,
@@ -332,6 +357,7 @@ describe("deployment-summary-handler", () => {
           cleanup: 0,
           quarantine: 2,
         },
+        isbManagedRegions: ["eu-west-1", "us-east-2"],
         additionalAllowedServicesList: ["sts:*"],
         bedrockInferenceProfilePatternsList: ["us.*"],
         numTemplatesWithSharing: 1,
@@ -373,6 +399,7 @@ describe("deployment-summary-handler", () => {
       expect.anything(),
       testEnv.NOTIFICATION_TOPIC_ARN,
     );
+    expect(mockAccountPoolConfigStore.get).toHaveBeenCalledOnce();
     expect(mockSummarizeNotificationFailures).toHaveBeenCalledWith(
       expect.anything(),
       testEnv.ISB_NAMESPACE,
@@ -383,6 +410,66 @@ describe("deployment-summary-handler", () => {
         { leaseTemplateId: "t2", blueprintId: undefined },
       ],
       expect.anything(),
+    );
+  });
+
+  it.each([
+    { stored: "", expected: [] },
+    { stored: "   ", expected: [] },
+    {
+      stored: ", us-west-2, ,eu-west-1,",
+      expected: ["us-west-2", "eu-west-1"],
+    },
+  ])(
+    "omits blank Region entries from the heartbeat for $stored",
+    async ({ stored, expected }) => {
+      mockAccountPoolConfigStore.get.mockResolvedValue({
+        isbManagedRegions:
+          AccountPoolConfigSchema.shape.isbManagedRegions.parse(stored),
+      });
+
+      await handler(scheduleEvent, mockedContext);
+
+      expect(Logger.prototype.info).toHaveBeenCalledWith(
+        "ISB Deployment Summary",
+        expect.objectContaining({ isbManagedRegions: expected }),
+      );
+    },
+  );
+
+  it("emits empty Region and policy lists when account pool configuration is unavailable", async () => {
+    mockAccountPoolConfigStore.get.mockRejectedValueOnce(
+      new Error("account pool configuration unavailable"),
+    );
+
+    await handler(scheduleEvent, mockedContext);
+
+    expect(mockGetScpMetrics).not.toHaveBeenCalled();
+    expect(Logger.prototype.info).toHaveBeenCalledWith(
+      "ISB Deployment Summary",
+      expect.objectContaining({
+        isbManagedRegions: [],
+        additionalAllowedServicesList: [],
+        bedrockInferenceProfilePatternsList: [],
+      }),
+    );
+  });
+
+  it("reports configured Regions even when SCP collection fails", async () => {
+    mockAccountPoolConfigStore.get.mockResolvedValue({
+      isbManagedRegions: ["us-west-2"],
+    });
+    mockGetScpMetrics.mockRejectedValueOnce(new Error("SCP collection failed"));
+
+    await handler(scheduleEvent, mockedContext);
+
+    expect(Logger.prototype.info).toHaveBeenCalledWith(
+      "ISB Deployment Summary",
+      expect.objectContaining({
+        isbManagedRegions: ["us-west-2"],
+        additionalAllowedServicesList: [],
+        bedrockInferenceProfilePatternsList: [],
+      }),
     );
   });
 

@@ -176,8 +176,6 @@ export function buildCostObservation(
     ttl: calculateCostHistoryTtl({
       retentionDays: input.retentionDays,
       expirationDate: lease.expirationDate,
-      startDate: lease.startDate,
-      leaseDurationInHours: lease.leaseDurationInHours,
     }),
   };
 }

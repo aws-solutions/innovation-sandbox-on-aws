@@ -104,7 +104,6 @@ const serviceLogger = new Logger();
 
 export class IdcService {
   readonly identityStoreClient;
-  readonly resourceGroupsTaggingApiClient;
   readonly ssoAdminClient;
   readonly idcStackConfigStore: IdcStackConfigStore;
   public static readonly defaultPageSize = 50;
@@ -114,12 +113,10 @@ export class IdcService {
 
   constructor(props: {
     identityStoreClient: IdentitystoreClient;
-    resourceGroupsTaggingApiClient: ResourceGroupsTaggingAPIClient;
     ssoAdminClient: SSOAdminClient;
     idcStackConfigStore: IdcStackConfigStore;
   }) {
     this.identityStoreClient = props.identityStoreClient;
-    this.resourceGroupsTaggingApiClient = props.resourceGroupsTaggingApiClient;
     this.ssoAdminClient = props.ssoAdminClient;
     this.idcStackConfigStore = props.idcStackConfigStore;
   }
@@ -869,12 +866,13 @@ export class IdcService {
    */
   public async listRegisteredPermissionSets(
     namespace: string,
+    managementTaggingClient: ResourceGroupsTaggingAPIClient,
   ): Promise<PermissionSetSummary[]> {
     const config = await this.getIdcConfig();
     const tagKey = managedPermissionSetTagKey(namespace);
     const permissionSetArns: string[] = [];
     const taggedResourcePaginator = paginateGetResources(
-      { client: this.resourceGroupsTaggingApiClient },
+      { client: managementTaggingClient },
       {
         TagFilters: [
           {

@@ -1617,6 +1617,22 @@ describe("SES Service", async () => {
       });
     });
 
+    it(`shows the lease duration with at most 2 decimals - ${EventDetailTypes.LeaseTerminated} by duration`, async () => {
+      const isbAlert = generateSchemaData(LeaseTerminatedEventSchema, {
+        reason: { type: "Expired", leaseDurationInHours: 72.2129 },
+      });
+      await synthesizeAndSendNotificationEmail(
+        EventDetailTypes.LeaseTerminated,
+        isbAlert,
+      );
+
+      const bodies = sentEmailBodies();
+      expect(bodies).toHaveLength(4);
+      for (const body of bodies) {
+        expect(body).toContain("maximum lease duration 72.21 hour(s)");
+      }
+    });
+
     it(`should send email - ${EventDetailTypes.LeaseTerminated} by budget`, async () => {
       const LeaseTerminatedByBudgetEventSchema =
         LeaseTerminatedEventSchema.extend({
@@ -1747,6 +1763,27 @@ describe("SES Service", async () => {
         adminManagerSubject:
           /\[Action Required\] Innovation Sandbox: Account Freeze Action based on Lease Duration/,
       });
+    });
+
+    it(`shows the lease duration with at most 2 decimals - ${EventDetailTypes.LeaseFrozen} by duration`, async () => {
+      const isbAlert = generateSchemaData(LeaseFrozenEventSchema, {
+        reason: {
+          type: "Expired",
+          triggeredDurationThreshold: 24,
+          leaseDurationInHours: 72.2129,
+        },
+      });
+      await synthesizeAndSendNotificationEmail(
+        EventDetailTypes.LeaseFrozen,
+        isbAlert,
+      );
+
+      const bodies = sentEmailBodies();
+      expect(bodies).toHaveLength(4);
+      for (const body of bodies) {
+        expect(body).toContain("freeze threshold of 48.21 hour(s)");
+        expect(body).toContain("72.21 hour(s)");
+      }
     });
 
     it(`should send email - ${EventDetailTypes.LeaseFrozen} by budget`, async () => {
@@ -2013,6 +2050,28 @@ describe("SES Service", async () => {
       });
     });
 
+    it.each([
+      [24.567, "24.57"],
+      [71.99648, "72"],
+    ])(
+      "shows a lease duration of %s hours as %s",
+      async (leaseDurationInHours, shown) => {
+        const isbAlert = generateSchemaData(LeaseUnfrozenEventSchema, {
+          leaseDurationInHours,
+        });
+        await synthesizeAndSendNotificationEmail(
+          EventDetailTypes.LeaseUnfrozen,
+          isbAlert,
+        );
+        assertSingleEmailActions({
+          subject: /\[Informational\] Innovation Sandbox: Lease Unfrozen/,
+          numSesMockCalls: 1,
+          toAddresses: [isbAlert.leaseId.userEmail],
+          body: `lease duration of ${shown}\n`,
+        });
+      },
+    );
+
     it(`should send email - ${EventDetailTypes.GroupCostReportGenerated}`, async () => {
       const isbAlert = generateSchemaData(GroupCostReportGeneratedEventSchema);
       await synthesizeAndSendNotificationEmail(
@@ -2206,6 +2265,16 @@ describe("SES Service", async () => {
           },
         },
       });
+    }
+
+    /** The HTML and text body of every email sent. */
+    function sentEmailBodies(): (string | undefined)[] {
+      return sesMock
+        .commandCalls(SendEmailCommand)
+        .flatMap((call) => [
+          call.args[0].input.Message?.Body?.Html?.Data,
+          call.args[0].input.Message?.Body?.Text?.Data,
+        ]);
     }
 
     function assertLeaseTerminatedFrozen(props: {

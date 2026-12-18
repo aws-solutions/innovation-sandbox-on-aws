@@ -238,6 +238,43 @@ describe("InnovationSandbox.terminateLease()", () => {
     );
   });
 
+  test("sends the cleanup request and LeaseTerminated for an Expired lease with no stored duration", async () => {
+    const lease = {
+      ...generateSchemaData(PersistedMonitoredLeaseSchema, {
+        status: "Active",
+        awsAccountId: mockLeaseAccount.awsAccountId,
+        userEmail: mockUser.email,
+        startDate: "2024-12-18T08:45:00.000Z",
+        expirationDate: "2024-12-20T08:45:00.000Z",
+      }),
+      leaseDurationInHours: undefined,
+    };
+
+    await InnovationSandbox.terminateLease(
+      {
+        lease,
+        expiredStatus: "Expired",
+      },
+      mockContext,
+    );
+
+    expect(mockContext.eventBridgeClient.sendIsbEvents).toHaveBeenCalledWith(
+      mockContext.tracer,
+      new CleanAccountRequest({
+        accountId: lease.awsAccountId,
+        reason: "LEASE_TERMINATION",
+      }),
+      new LeaseTerminatedEvent({
+        leaseId: {
+          userEmail: lease.userEmail,
+          uuid: lease.uuid,
+        },
+        accountId: lease.awsAccountId,
+        reason: { type: "Expired", leaseDurationInHours: 48 },
+      }),
+    );
+  });
+
   test("reports LeaseTermination metric correctly", async () => {
     const lease = generateSchemaData(PersistedMonitoredLeaseSchema, {
       status: "Active",

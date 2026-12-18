@@ -146,9 +146,9 @@ describe("$connect handler", () => {
     });
   });
 
-  it("returns 200 for Admin role", async () => {
+  it("stores the highest role when the token contains several roles", async () => {
     const token = makeValidToken({
-      "custom:isb_roles": JSON.stringify(["Admin"]),
+      "custom:isb_roles": JSON.stringify(["User", "Admin"]),
     });
     const event = buildConnectEvent({
       queryParams: { "x-isb-identity": token },

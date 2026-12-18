@@ -1,7 +1,25 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
+import { Duration } from "aws-cdk-lib";
+import {
+  Alarm,
+  ComparisonOperator,
+  TreatMissingData,
+} from "aws-cdk-lib/aws-cloudwatch";
+import { IEventBus } from "aws-cdk-lib/aws-events";
+import { Effect, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
+import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
+import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
+import { StateMachine } from "aws-cdk-lib/aws-stepfunctions";
+import { Construct } from "constructs";
+import path from "node:path";
+
 import { AssignmentProcessorEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/assignment-processor-environment.js";
-import { AssignmentWorkerEnvironmentSchema } from "@amzn/innovation-sandbox-commons/lambda/environments/assignment-worker-environment.js";
+import {
+  ASSIGNMENT_WORKER_TIMEOUT_SECONDS,
+  AssignmentWorkerEnvironmentSchema,
+} from "@amzn/innovation-sandbox-commons/lambda/environments/assignment-worker-environment.js";
 import { AssignmentProcessorStepFunction } from "@amzn/innovation-sandbox-infrastructure/components/assignment-processing/step-function";
 import { IsbLambdaFunction } from "@amzn/innovation-sandbox-infrastructure/components/isb-lambda-function";
 import { IsbKmsKeys } from "@amzn/innovation-sandbox-infrastructure/components/kms";
@@ -16,19 +34,6 @@ import {
 } from "@amzn/innovation-sandbox-infrastructure/helpers/policy-generators";
 import { IsbComputeResources } from "@amzn/innovation-sandbox-infrastructure/isb-compute-resources";
 import { IsbComputeStack } from "@amzn/innovation-sandbox-infrastructure/isb-compute-stack";
-import { Duration } from "aws-cdk-lib";
-import {
-  Alarm,
-  ComparisonOperator,
-  TreatMissingData,
-} from "aws-cdk-lib/aws-cloudwatch";
-import { IEventBus } from "aws-cdk-lib/aws-events";
-import { Effect, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
-import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
-import { StateMachine } from "aws-cdk-lib/aws-stepfunctions";
-import { Construct } from "constructs";
-import path from "node:path";
 
 const PROCESSOR_LAMBDA_TIMEOUT_MINUTES = 5;
 
@@ -169,7 +174,7 @@ export class AssignmentProcessing extends Construct {
       description:
         "Processes IDC account assignment operations from the Assignment Processing Queue",
       namespace: props.namespace,
-      timeout: Duration.seconds(60),
+      timeout: Duration.seconds(ASSIGNMENT_WORKER_TIMEOUT_SECONDS),
       reservedConcurrentExecutions: 5,
       envSchema: AssignmentWorkerEnvironmentSchema,
       environment: {

@@ -11,6 +11,7 @@ export const PrincipalCacheSyncEnvironmentSchema =
     PRINCIPAL_TABLE_NAME: z.string(),
     IDC_CONFIG_PARAM_ARN: z.string(),
     IDC_ROLE_ARN: z.string(),
+    ORG_MGT_ROLE_ARN: z.string(),
     INTERMEDIATE_ROLE_ARN: z.string(),
     IDC_ACCOUNT_ID: AwsAccountIdSchema,
     ISB_NAMESPACE: z.string().regex(new RegExp(NAMESPACE_PATTERN)),

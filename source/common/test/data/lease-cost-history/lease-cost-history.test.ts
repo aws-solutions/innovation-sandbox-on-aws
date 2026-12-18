@@ -1169,25 +1169,6 @@ describe("calculateCostHistoryTtl", () => {
     );
   });
 
-  test("falls back to startDate plus the lease duration when no expiry is set", () => {
-    const startDate = "2026-07-12T00:00:00.000Z";
-
-    const ttl = calculateCostHistoryTtl({
-      retentionDays: RETENTION_DAYS,
-      startDate,
-      leaseDurationInHours: 48,
-    });
-
-    expect(ttl).toBe(
-      Math.floor(
-        DateTime.fromISO(startDate, { zone: "utc" })
-          .plus({ hours: 48 })
-          .plus({ days: RETENTION_DAYS })
-          .valueOf() / 1000,
-      ),
-    );
-  });
-
   test("throws on an unparseable expirationDate rather than shortening the ttl", () => {
     // Falling through to the insert anchor would stamp a shorter ttl than the
     // lease's own end, discarding history while the lease still runs.
@@ -1195,20 +1176,8 @@ describe("calculateCostHistoryTtl", () => {
       calculateCostHistoryTtl({
         retentionDays: RETENTION_DAYS,
         expirationDate: "not-a-datetime",
-        startDate: "2026-07-12T00:00:00.000Z",
-        leaseDurationInHours: 48,
       }),
     ).toThrow(/expirationDate is unusable/);
-  });
-
-  test("throws on an unparseable startDate when that branch is taken", () => {
-    expect(() =>
-      calculateCostHistoryTtl({
-        retentionDays: RETENTION_DAYS,
-        startDate: "not-a-datetime",
-        leaseDurationInHours: 48,
-      }),
-    ).toThrow(/startDate is unusable/);
   });
 
   test("a stored retention window over the cap still writes on a maximum-length lease", () => {
@@ -1220,8 +1189,9 @@ describe("calculateCostHistoryTtl", () => {
 
     const ttl = calculateCostHistoryTtl({
       retentionDays: CONFIG_BOUNDS.MAX_TTL_DAYS + 1,
-      startDate,
-      leaseDurationInHours: CONFIG_BOUNDS.MAX_DURATION_HOURS,
+      expirationDate: now()
+        .plus({ hours: CONFIG_BOUNDS.MAX_DURATION_HOURS })
+        .toISO(),
     });
 
     const row = CostObservationSchema.parse({
@@ -1256,7 +1226,6 @@ describe("calculateCostHistoryTtl", () => {
     expect(
       calculateCostHistoryTtl({
         retentionDays: RETENTION_DAYS,
-        startDate: "2026-07-12T00:00:00.000Z",
       }),
     ).toBe(
       Math.floor(

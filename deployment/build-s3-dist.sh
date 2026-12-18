@@ -17,6 +17,7 @@ source "$script_dir/build-common.sh"
 
 # get command line arguments
 POSITIONAL_ARGS=()
+CONTEXT_FLAGS=()
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -70,6 +71,14 @@ while [[ $# -gt 0 ]]; do
       shift # past argument
       shift # past value
       ;;
+    --deployment-method)
+      if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+        echo "Expected a value after --deployment-method" >&2
+        exit 1
+      fi
+      CONTEXT_FLAGS+=(--context "deploymentMethod=$2")
+      shift 2
+      ;;
     --deployment-mode)
       DEPLOYMENT_MODE="$2"
       shift # past argument
@@ -111,6 +120,7 @@ if [ -z "$DIST_OUTPUT_BUCKET" ] || [ -z "$SOLUTION_NAME" ] || [ -z "$VERSION" ];
     printf "%bSolution name and version can be provided via CLI or solution-manifest.yaml\n%b" "${YELLOW}" "${NC}"
     printf "\n%bExample usage:\n%b" "${YELLOW}" "${NC}"
     printf "  ./build-s3-dist.sh --dist-output-bucket solutions-bucket\n"
+    printf "  ./build-s3-dist.sh --dist-output-bucket solutions-bucket --deployment-method cloudformation_s3\n"
     printf "  ./build-s3-dist.sh --dist-output-bucket solutions-bucket --solution-name my-solution --version v1.0.0\n"
     exit 1
 fi
@@ -130,9 +140,6 @@ if [ "$SKIP_BUILD" != "true" ]; then
 else
     print_warning "Skipping TypeScript build (--skip-build flag provided)"
 fi
-
-# Initialize empty context array
-CONTEXT_FLAGS=()
 
 # Add context flags only if variables are set
 CONTEXT_FLAGS+=("--context" "solutionName=$SOLUTION_NAME")

@@ -1,11 +1,14 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import {
   AccountNotFoundException,
   ConcurrentModificationException,
   TooManyRequestsException,
 } from "@aws-sdk/client-organizations";
+import { randomUUID } from "crypto";
+import { DateTime } from "luxon";
 import {
   afterEach,
   beforeAll,
@@ -128,8 +131,6 @@ import {
   IdcIdentitySchema,
   IsbUser,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
-import { randomUUID } from "crypto";
-import { DateTime } from "luxon";
 
 // acquireLock returns the persisted lock so callers can carry it onto a
 // full-item put; mocks must resolve a lock rather than undefined.
@@ -3769,6 +3770,7 @@ describe("Leases Handler", async () => {
         const leaseId = base64EncodeCompositeKey(leaseCompositeKey);
         const oldLease = generateSchemaData(PersistedMonitoredLeaseSchema, {
           ...leaseCompositeKey,
+          status: "Active",
           costReportGroup: previousCostReportGroup,
           startDate: new Date().toISOString(),
           expirationDate: undefined,
@@ -3821,7 +3823,7 @@ describe("Leases Handler", async () => {
           status: <"Active" | "Frozen">status,
           leaseDurationInHours: 48,
           costReportGroup: undefined,
-          startDate: new Date().toISOString(),
+          startDate: "2030-01-01T00:00:00.000Z",
           budgetThresholds: undefined,
           durationThresholds: undefined,
         });
@@ -3833,7 +3835,7 @@ describe("Leases Handler", async () => {
         );
 
         const requestJsonBody = {
-          expirationDate: new Date().toISOString(),
+          expirationDate: "2030-01-03T00:00:00.000Z",
           ...generateSchemaData(BudgetConfigSchema, {
             rateLimits: undefined,
             maxSpend: 20, //mockGlobalConfig.maxSpend is 50
@@ -5061,6 +5063,8 @@ describe("Leases Handler", async () => {
         ...oldLease,
         ...requestJsonBody,
         expirationDate: undefined,
+        leaseDurationInHours: undefined,
+        durationThresholds: [],
         maxSpend: 20,
       });
 
@@ -5103,6 +5107,271 @@ describe("Leases Handler", async () => {
         },
         oldLease,
       );
+    });
+
+    describe("stored duration follows the expiration", () => {
+      const startDate = "2030-01-01T00:00:00.000Z";
+      const storedThresholds = [
+        { hoursRemaining: 2, action: "ALERT" as const },
+      ];
+
+      async function patchLease(
+        lease: Partial<PersistedMonitoredLease>,
+        body: Record<string, unknown>,
+      ) {
+        const leaseCompositeKey = generateSchemaData(LeaseKeySchema);
+        const oldLease = generateSchemaData(PersistedMonitoredLeaseSchema, {
+          rateLimits: undefined,
+          ...leaseCompositeKey,
+          status: "Active",
+          costReportGroup: undefined,
+          maxSpend: 20,
+          budgetThresholds: undefined,
+          startDate,
+          expirationDate: "2030-01-02T00:00:00.000Z",
+          leaseDurationInHours: 24,
+          durationThresholds: storedThresholds,
+          ...lease,
+        });
+        vi.spyOn(DynamoLeaseStore.prototype, "get").mockResolvedValue({
+          result: oldLease,
+        });
+        const spyPut = vi
+          .spyOn(DynamoLeaseStore.prototype, "update")
+          .mockImplementation(async (newItem) => ({
+            oldItem: oldLease,
+            newItem,
+          }));
+        const response = await handler(
+          createAPIGatewayProxyEvent({
+            httpMethod: "PATCH",
+            path: `/leases/${base64EncodeCompositeKey(leaseCompositeKey)}`,
+            body: JSON.stringify(body),
+            headers: { "Content-Type": "application/json" },
+            isbUser: isbAuthorizedUser.user,
+          }),
+          mockAuthorizedContext(testEnv, mockedGlobalConfig),
+        );
+        const savedLease = spyPut.mock.calls[0]?.[0] as
+          PersistedMonitoredLease | undefined;
+        return { response, savedLease };
+      }
+
+      it.each([
+        {
+          status: "Active",
+          expirationDate: "2030-01-04T00:00:00.000Z",
+          hours: 72,
+        },
+        {
+          status: "Active",
+          expirationDate: "2030-01-02T00:30:00.000Z",
+          hours: 24.5,
+        },
+        {
+          status: "Provisioning",
+          expirationDate: "2030-01-04T00:00:00.000Z",
+          hours: 72,
+        },
+      ] as const)(
+        "stores the hours from the start when a(n) $status lease's expiration is set to $expirationDate",
+        async ({ status, expirationDate, hours }) => {
+          const { response, savedLease } = await patchLease(
+            {
+              status,
+              expirationDate:
+                status === "Provisioning"
+                  ? undefined
+                  : "2030-01-02T00:00:00.000Z",
+            },
+            { expirationDate },
+          );
+
+          expect(response.statusCode).toBe(200);
+          expect(savedLease).toMatchObject({
+            expirationDate,
+            leaseDurationInHours: hours,
+            durationThresholds: storedThresholds,
+          });
+        },
+      );
+
+      it("sets a duration on a lease that had none", async () => {
+        const { response, savedLease } = await patchLease(
+          { expirationDate: undefined, leaseDurationInHours: undefined },
+          { expirationDate: "2030-01-03T00:00:00.000Z" },
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(savedLease?.leaseDurationInHours).toBe(48);
+      });
+
+      it("removes the duration and the alerts when a Provisioning lease's expiration is cleared", async () => {
+        const { response, savedLease } = await patchLease(
+          { status: "Provisioning" },
+          { expirationDate: null },
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(savedLease?.expirationDate).toBeUndefined();
+        expect(savedLease?.leaseDurationInHours).toBeUndefined();
+        expect(savedLease?.durationThresholds).toEqual([]);
+      });
+
+      it("returns 400 when a cleared expiration comes with duration thresholds", async () => {
+        const { response, savedLease } = await patchLease(
+          {},
+          {
+            expirationDate: null,
+            durationThresholds: [{ hoursRemaining: 5, action: "ALERT" }],
+          },
+        );
+
+        expect(response).toEqual({
+          statusCode: 400,
+          body: createFailureResponseBody({
+            message: "durationThresholds require an expirationDate.",
+          }),
+          headers: responseHeadersWithErrorType("ValidationError"),
+        });
+        expect(savedLease).toBeUndefined();
+      });
+
+      it("leaves the duration and the alerts alone when the patch has no expiration", async () => {
+        const { response, savedLease } = await patchLease({}, { maxSpend: 30 });
+
+        expect(response.statusCode).toBe(200);
+        expect(savedLease).toMatchObject({
+          expirationDate: "2030-01-02T00:00:00.000Z",
+          leaseDurationInHours: 24,
+          durationThresholds: storedThresholds,
+        });
+      });
+
+      it("returns 400 when a Provisioning lease's expiration is cleared while a duration is required", async () => {
+        mockedGlobalConfig.leases.requireMaxDuration = true;
+        mockAppConfigMiddleware(mockedGlobalConfig, mockedReportingConfig);
+
+        const { response, savedLease } = await patchLease(
+          { status: "Provisioning", expirationDate: undefined },
+          { expirationDate: null },
+        );
+
+        expect(response).toEqual({
+          statusCode: 400,
+          body: createFailureResponseBody({
+            message:
+              "A duration must be provided as required by administrator settings. Please contact your administrator if you need to create a lease without specifying a duration.",
+          }),
+          headers: responseHeadersWithErrorType("ValidationError"),
+        });
+        expect(savedLease).toBeUndefined();
+      });
+
+      it.each([startDate, "2029-12-31T23:00:00.000Z"])(
+        "returns 400 when the new expiration %s is not after the start",
+        async (expirationDate) => {
+          const { response, savedLease } = await patchLease(
+            {},
+            { expirationDate },
+          );
+
+          expect(response).toEqual({
+            statusCode: 400,
+            body: createFailureResponseBody({
+              message: "expirationDate must be after the lease start date.",
+            }),
+            headers: responseHeadersWithErrorType("ValidationError"),
+          });
+          expect(savedLease).toBeUndefined();
+        },
+      );
+
+      it("does not block an unrelated edit of a lease whose stored expiration is not after the start", async () => {
+        const { response, savedLease } = await patchLease(
+          { expirationDate: startDate },
+          { maxSpend: 30 },
+        );
+
+        expect(response.statusCode).toBe(200);
+        expect(savedLease?.leaseDurationInHours).toBe(24);
+      });
+
+      describe("duration thresholds must fit the lease duration", () => {
+        const tooLong = {
+          statusCode: 400,
+          body: createFailureResponseBody({
+            message:
+              "durationThresholds hoursRemaining must be less than the lease duration.",
+          }),
+          headers: responseHeadersWithErrorType("ValidationError"),
+        };
+        // 240 hours, with a threshold at 72 hours remaining.
+        const longLease = {
+          expirationDate: "2030-01-11T00:00:00.000Z",
+          leaseDurationInHours: 240,
+          durationThresholds: [
+            { hoursRemaining: 72, action: "ALERT" as const },
+          ],
+        };
+
+        it("returns 400 when a shorter expiration leaves a stored threshold that no longer fits", async () => {
+          const { response, savedLease } = await patchLease(longLease, {
+            expirationDate: "2030-01-03T00:00:00.000Z",
+          });
+
+          expect(response).toEqual(tooLong);
+          expect(savedLease).toBeUndefined();
+        });
+
+        it("accepts a shorter expiration when the stored thresholds still fit", async () => {
+          const { response, savedLease } = await patchLease(longLease, {
+            expirationDate: "2030-01-05T00:00:00.000Z",
+          });
+
+          expect(response.statusCode).toBe(200);
+          expect(savedLease).toMatchObject({
+            leaseDurationInHours: 96,
+            durationThresholds: longLease.durationThresholds,
+          });
+        });
+
+        it("returns 400 when sent thresholds are at or above the duration", async () => {
+          const { response, savedLease } = await patchLease(
+            {},
+            { durationThresholds: [{ hoursRemaining: 24, action: "ALERT" }] },
+          );
+
+          expect(response).toEqual(tooLong);
+          expect(savedLease).toBeUndefined();
+        });
+
+        it("checks a Provisioning lease's thresholds against its stored duration", async () => {
+          const provisioning = {
+            status: "Provisioning" as const,
+            expirationDate: undefined,
+          };
+
+          const fits = await patchLease(provisioning, {
+            durationThresholds: [{ hoursRemaining: 5, action: "ALERT" }],
+          });
+          expect(fits.response.statusCode).toBe(200);
+
+          const tooLongForStored = await patchLease(provisioning, {
+            durationThresholds: [{ hoursRemaining: 30, action: "ALERT" }],
+          });
+          expect(tooLongForStored.response).toEqual(tooLong);
+        });
+
+        it("does not check stored thresholds on an unrelated edit", async () => {
+          const { response } = await patchLease(
+            { durationThresholds: [{ hoursRemaining: 72, action: "ALERT" }] },
+            { maxSpend: 30 },
+          );
+
+          expect(response.statusCode).toBe(200);
+        });
+      });
     });
 
     it("re-tags the CostReportGroup tag on the account when costReportGroup changes", async () => {
@@ -8268,6 +8537,7 @@ describe("Leases Handler", async () => {
 
       expect(getAssignmentsSpy).toHaveBeenCalledWith({
         leaseId: leaseUuid,
+        allPages: true,
       });
     });
   });
@@ -11015,6 +11285,7 @@ describe("Leases Handler", async () => {
         ).mockResolvedValue({
           result: [
             {
+              status: "ACTIVE",
               pk: `user#${sharedUserId}`,
               sk: `lease#${sharedLease.uuid}`,
               userId: sharedUserId,
@@ -11119,6 +11390,7 @@ describe("Leases Handler", async () => {
           "batchGetGroupAssignments",
         ).mockResolvedValue([
           {
+            status: "ACTIVE",
             pk: `group#${groupId}`,
             sk: `lease#${sharedLease.uuid}`,
             leaseId: sharedLease.uuid,
@@ -11131,6 +11403,7 @@ describe("Leases Handler", async () => {
             addedDate: datetimeAsString(now()),
           },
           {
+            status: "ACTIVE",
             pk: `group#${groupId}`,
             sk: `lease#${secondSharedLease.uuid}`,
             leaseId: secondSharedLease.uuid,
@@ -11192,6 +11465,7 @@ describe("Leases Handler", async () => {
           "batchGetGroupAssignments",
         ).mockResolvedValue([
           {
+            status: "ACTIVE",
             pk: `group#${groupId}`,
             sk: `lease#${sharedLease.uuid}`,
             leaseId: sharedLease.uuid,

@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+import { DeploymentMethodSchema } from "@amzn/innovation-sandbox-commons/observability/deployment-method";
 import { readManifest } from "@amzn/innovation-sandbox-infrastructure/helpers/manifest-reader";
 import { CfnMapping, Stack } from "aws-cdk-lib";
 import { Construct, Node } from "constructs";
@@ -45,6 +46,7 @@ export const SolutionContextSchema = z
     privateSandboxAgentRuntimeEcrRepo: z.string().optional(),
     nukeConfigFilePath: z.string().optional(),
     scpDirectoryPath: z.string().optional(),
+    deploymentMethod: DeploymentMethodSchema.default("source"),
     deploymentMode: z.string().default("prod"),
     stackPrefix: z.string().default("InnovationSandbox"),
     cloudWatchLogRetentionInDays:

@@ -4,11 +4,17 @@
 import { z } from "zod";
 import { enumErrorMap } from "./zod.js";
 
-export const IsbRoleSchema = z.enum(["Admin", "Manager", "User"], {
+const ROLES_BY_PRECEDENCE = ["Admin", "Manager", "User"] as const;
+
+export const IsbRoleSchema = z.enum(ROLES_BY_PRECEDENCE, {
   error: enumErrorMap,
 });
 
 export type IsbRole = z.infer<typeof IsbRoleSchema>;
+
+export function getHighestRole(roles: readonly IsbRole[]): IsbRole | undefined {
+  return ROLES_BY_PRECEDENCE.find((role) => roles.includes(role));
+}
 
 export const IdcIdentitySchema = z.object({
   type: z.literal("user"),

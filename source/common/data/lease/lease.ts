@@ -95,3 +95,37 @@ function lastEditMillis(lease: { meta?: { lastEditTime?: string } }): number {
   }
   return parseDatetime(lastEditTime).toMillis();
 }
+
+/**
+ * Hours from a lease's start to its expiration. Undefined when there is no
+ * expiration, or when the expiration is not after the start.
+ */
+export function leaseDurationFromDates(
+  startDate: string,
+  expirationDate: string | undefined,
+): number | undefined {
+  if (expirationDate === undefined) {
+    return undefined;
+  }
+  const hours = parseDatetime(expirationDate).diff(
+    parseDatetime(startDate),
+    "hours",
+  ).hours;
+  return hours > 0 ? hours : undefined;
+}
+
+/**
+ * A lease's duration in hours: from its dates when they give one, otherwise the
+ * stored value, which can be out of date after an expiration edit.
+ */
+export function effectiveLeaseDurationInHours(
+  lease: Pick<
+    PersistedMonitoredLease,
+    "startDate" | "expirationDate" | "leaseDurationInHours"
+  >,
+): number | undefined {
+  return (
+    leaseDurationFromDates(lease.startDate, lease.expirationDate) ??
+    lease.leaseDurationInHours
+  );
+}

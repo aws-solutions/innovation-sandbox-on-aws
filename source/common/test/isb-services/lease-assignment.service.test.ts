@@ -1,18 +1,19 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
 import {
-  CreateAccountAssignmentCommand,
+  AccessDeniedException,
   DeleteAccountAssignmentCommand,
+  ResourceNotFoundException,
 } from "@aws-sdk/client-sso-admin";
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { base64EncodeCompositeKey } from "@amzn/innovation-sandbox-commons/data/encoding.js";
-import {
-  ItemAlreadyExists,
-  ResourceLockConflictError,
-} from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { ResourceLockConflictError } from "@amzn/innovation-sandbox-commons/data/errors.js";
+import { ValidationException } from "@amzn/innovation-sandbox-commons/data/global-config/global-config-utils.js";
 import { LeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
 import {
   type PersistedLease,
@@ -24,6 +25,7 @@ import { PersistedPermissionSetCacheItemSchema } from "@amzn/innovation-sandbox-
 import {
   assignmentSk,
   leaseSk,
+  userPk,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal-dynamodb-keys.js";
 import { PrincipalStore } from "@amzn/innovation-sandbox-commons/data/principal/principal-store.js";
 import {
@@ -55,8 +57,6 @@ import {
   type LeaseStatus,
 } from "@amzn/innovation-sandbox-shared/types/lease.js";
 import { permissionSetIdFromArn } from "@amzn/innovation-sandbox-shared/types/permission-set.js";
-
-import { randomUUID } from "node:crypto";
 
 describe("triggerAssignmentProcessing", () => {
   const mockPrincipalStore = {
@@ -657,16 +657,26 @@ describe("processAssignment", () => {
   const mockSsoAdminClient = { send: mockSsoAdminSend } as any;
 
   const mockGetPermissionSetCacheItem = vi.fn();
-  const mockCreateUserAssignment = vi.fn();
-  const mockCreateGroupAssignment = vi.fn();
-  const mockDeleteAssignmentsByLeasePrincipal = vi.fn();
-
+  let rows: PersistedAssignment[] = [];
+  const save = vi.fn(
+    async (row: PersistedAssignment, _previous?: PersistedAssignment) => {
+      const next = { ...row };
+      rows = [
+        ...rows.filter((old) => old.pk !== row.pk || old.sk !== row.sk),
+        next,
+      ];
+      return next;
+    },
+  );
   const mockPrincipalStore = {
     getPermissionSetCacheItem: mockGetPermissionSetCacheItem,
-    createUserAssignment: mockCreateUserAssignment,
-    createGroupAssignment: mockCreateGroupAssignment,
-    deleteAssignmentsByLeasePrincipal: mockDeleteAssignmentsByLeasePrincipal,
-  } as any;
+    getMatchingAssignmentRows: vi.fn(async () => rows),
+    saveAssignmentState: save,
+    deleteAssignment: vi.fn(async (props: { sk: string }) => {
+      rows = rows.filter((row) => row.sk !== props.sk);
+      return true;
+    }),
+  } as unknown as PrincipalStore;
 
   const mockIdcConfigGet = vi.fn();
   const mockIdcStackConfigStore = { get: mockIdcConfigGet } as any;
@@ -726,245 +736,402 @@ describe("processAssignment", () => {
         sk: `ps#${TEST_PERMISSION_SET_ID}`,
       }),
     );
-    mockSsoAdminSend.mockResolvedValue({});
-    mockCreateUserAssignment.mockResolvedValue({});
-    mockCreateGroupAssignment.mockResolvedValue({});
-    mockDeleteAssignmentsByLeasePrincipal.mockResolvedValue(1);
+    mockSsoAdminSend.mockResolvedValue({
+      AccountAssignmentCreationStatus: { Status: "SUCCEEDED" },
+    });
+    rows = [];
   });
 
-  it.each(["USER", "GROUP"] as const)(
-    "blocks a deregistered %s grant before calling IDC or persisting access",
-    async (principalType) => {
-      mockGetPermissionSetCacheItem.mockResolvedValue(undefined);
+  it.each(["GRANT", "REVOKE"] as const)(
+    "rejects %s as a validation failure when the stored assignment belongs to another account",
+    async (action) => {
+      await processAssignment(createInput(), context);
+      vi.clearAllMocks();
+
       await expect(
-        processAssignment(createInput({ principalType }), context),
-      ).rejects.toThrow("not registered");
+        processAssignment(
+          createInput({ action, accountId: "111222333444" }),
+          context,
+        ),
+      ).rejects.toThrow(ValidationException);
       expect(mockSsoAdminSend).not.toHaveBeenCalled();
-      expect(mockCreateUserAssignment).not.toHaveBeenCalled();
-      expect(mockCreateGroupAssignment).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(mockPrincipalStore.deleteAssignment).not.toHaveBeenCalled();
     },
   );
 
-  it("fails closed on a transient cache read failure without creating access", async () => {
-    mockGetPermissionSetCacheItem.mockRejectedValue(
+  it.each(["USER", "GROUP"] as const)(
+    "grants, freezes and regrants the same %s assignment row",
+    async (principalType) => {
+      const input = createInput({
+        principalType,
+        principalId:
+          principalType === "GROUP" ? TEST_GROUP_ID : TEST_PRINCIPAL_ID,
+      });
+      const key = assignmentSk(TEST_LEASE_ID, TEST_PERMISSION_SET_ID);
+      await processAssignment(input, context);
+      expect(save.mock.calls.map(([row]) => row.status)).toEqual([
+        "PENDING_GRANT",
+        "ACTIVE",
+      ]);
+      const [reserve, activate] = save.mock.invocationCallOrder;
+      expect(reserve).toBeLessThan(
+        mockSsoAdminSend.mock.invocationCallOrder[0]!,
+      );
+      expect(activate).toBeGreaterThan(
+        mockSsoAdminSend.mock.invocationCallOrder[0]!,
+      );
+      expect(mockSsoAdminSend.mock.calls[0]?.[0].input).toEqual({
+        InstanceArn: TEST_IDC_CONFIG.ssoInstanceArn,
+        PermissionSetArn: TEST_PERMISSION_SET_ARN,
+        PrincipalId: input.principalId,
+        PrincipalType: principalType,
+        TargetId: TEST_ACCOUNT_ID,
+        TargetType: "AWS_ACCOUNT",
+      });
+      await processAssignment(input, context);
+      expect(mockSsoAdminSend).toHaveBeenCalledTimes(1);
+      await processAssignment({ ...input, action: "REVOKE" }, context);
+      expect(rows).toMatchObject([{ status: "INACTIVE", sk: key }]);
+      await processAssignment(input, context);
+      expect(rows).toMatchObject([{ status: "ACTIVE", sk: key }]);
+      expect(save.mock.calls.map(([row]) => row.status)).toEqual([
+        "PENDING_GRANT",
+        "ACTIVE",
+        "INACTIVE",
+        "ACTIVE",
+      ]);
+    },
+  );
+
+  it("revokes one built-in grant and archives both the legacy and permission-set-specific rows", async () => {
+    const grant = createInput({
+      permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
+    });
+    await processAssignment(grant, context);
+    const explicit = rows[0]!;
+    const legacy = {
+      ...explicit,
+      sk: leaseSk(grant.leaseId),
+      permissionSetArn: undefined,
+    };
+    rows = [explicit, legacy];
+    vi.clearAllMocks();
+
+    await processAssignment({ ...grant, action: "REVOKE" }, context);
+
+    expect(mockSsoAdminSend).toHaveBeenCalledTimes(1);
+    expect(mockSsoAdminSend.mock.calls[0]?.[0]).toBeInstanceOf(
+      DeleteAccountAssignmentCommand,
+    );
+    expect(save.mock.calls).toEqual([
+      [{ ...explicit, status: "INACTIVE" }, explicit],
+      [{ ...legacy, status: "INACTIVE" }, legacy],
+    ]);
+  });
+
+  it("skips a grant when the first matching row is inactive but the legacy row is active", async () => {
+    const grant = createInput({
+      permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
+    });
+    await processAssignment(grant, context);
+    const explicit = rows[0]!;
+    rows = [
+      { ...explicit, status: "INACTIVE" },
+      { ...explicit, sk: leaseSk(grant.leaseId), permissionSetArn: undefined },
+    ];
+    vi.clearAllMocks();
+
+    await processAssignment(grant, context);
+
+    expect(mockSsoAdminSend).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid or deregistered ARN before granting access", async () => {
+    await expect(
+      processAssignment(createInput({ permissionSetArn: "bad" }), context),
+    ).rejects.toThrow("Unable to derive permission set ID");
+    mockGetPermissionSetCacheItem.mockResolvedValueOnce(undefined);
+    await expect(processAssignment(createInput(), context)).rejects.toThrow(
+      "not registered",
+    );
+    mockGetPermissionSetCacheItem.mockRejectedValueOnce(
       new Error("cache unavailable"),
     );
     await expect(processAssignment(createInput(), context)).rejects.toThrow(
       "cache unavailable",
     );
+    expect(save).not.toHaveBeenCalled();
     expect(mockSsoAdminSend).not.toHaveBeenCalled();
-    expect(mockCreateUserAssignment).not.toHaveBeenCalled();
   });
 
-  it("preserves revocation when the registration cache is unavailable", async () => {
-    mockGetPermissionSetCacheItem.mockRejectedValue(
-      new Error("cache unavailable"),
-    );
-    await expect(
-      processAssignment(createInput({ action: "REVOKE" }), context),
-    ).resolves.toMatchObject({ status: "SUCCEEDED" });
-    expect(mockGetPermissionSetCacheItem).not.toHaveBeenCalled();
-    expect(mockSsoAdminSend).toHaveBeenCalledWith(
-      expect.any(DeleteAccountAssignmentCommand),
-    );
-  });
-
-  it("grants the configured built-in profile without consulting registration metadata", async () => {
-    mockGetPermissionSetCacheItem.mockRejectedValue(
-      new Error("cache unavailable"),
-    );
-    await expect(
-      processAssignment(
-        createInput({ permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn }),
-        context,
-      ),
-    ).resolves.toMatchObject({ status: "SUCCEEDED" });
-    expect(mockGetPermissionSetCacheItem).not.toHaveBeenCalled();
-    expect(mockSsoAdminSend).toHaveBeenCalledWith(
-      expect.any(CreateAccountAssignmentCommand),
-    );
-  });
-
-  it("should call CreateAccountAssignment and write assignment for GRANT USER", async () => {
-    const result = await processAssignment(createInput(), context);
-
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockSsoAdminSend).toHaveBeenCalledWith(
-      expect.any(CreateAccountAssignmentCommand),
-    );
-    expect(mockSsoAdminSend.mock.calls[0]![0].input).toEqual({
-      InstanceArn: TEST_IDC_CONFIG.ssoInstanceArn,
-      PermissionSetArn: TEST_PERMISSION_SET_ARN,
-      PrincipalId: TEST_PRINCIPAL_ID,
-      PrincipalType: "USER",
-      TargetId: TEST_ACCOUNT_ID,
-      TargetType: "AWS_ACCOUNT",
+  it("reuses a legacy key when revoking and reactivating a built-in grant without consulting the catalog", async () => {
+    const input = createInput({
+      permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
     });
-    expect(mockCreateUserAssignment).toHaveBeenCalledWith(
+    rows = [
+      generateSchemaData(PersistedUserAssignmentSchema, {
+        pk: userPk(input.principalId),
+        userId: input.principalId,
+        leaseId: input.leaseId,
+        sk: leaseSk(input.leaseId),
+        accountId: input.accountId,
+        permissionSetArn: undefined,
+        status: "ACTIVE",
+      }),
+    ];
+    await processAssignment({ ...input, action: "REVOKE" }, context);
+    expect(rows).toMatchObject([{ status: "INACTIVE" }]);
+    await processAssignment(input, context);
+    expect(rows).toMatchObject([
+      { status: "ACTIVE", sk: leaseSk(input.leaseId) },
+    ]);
+    expect(mockGetPermissionSetCacheItem).not.toHaveBeenCalled();
+  });
+
+  it("classifies a denied CreateAccountAssignment as a terminal grant failure without writing history", async () => {
+    const denial = new AccessDeniedException({
+      $metadata: { attempts: 1 },
+      message: "Not authorized to create the assignment",
+    });
+    mockSsoAdminSend.mockRejectedValueOnce(denial);
+    await expect(
+      processAssignment(createInput(), context),
+    ).rejects.toMatchObject({
+      name: "AssignmentGrantDeniedError",
+      message: denial.message,
+      cause: denial,
+    });
+    expect(mockPrincipalStore.deleteAssignment).toHaveBeenCalledWith(
       expect.objectContaining({
         sk: assignmentSk(TEST_LEASE_ID, TEST_PERMISSION_SET_ID),
-        permissionSetArn: TEST_PERMISSION_SET_ARN,
-        meta: expect.objectContaining({ schemaVersion: 2 }),
+        expectedState: expect.any(Object),
       }),
     );
+    expect(rows).toEqual([]);
   });
 
-  it("should call CreateAccountAssignment and write assignment for GRANT GROUP", async () => {
-    const result = await processAssignment(
-      createInput({ principalId: TEST_GROUP_ID, principalType: "GROUP" }),
-      context,
-    );
-
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockSsoAdminSend.mock.calls[0]![0].input.PrincipalType).toBe(
-      "GROUP",
-    );
-    expect(mockCreateGroupAssignment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sk: assignmentSk(TEST_LEASE_ID, TEST_PERMISSION_SET_ID),
-        permissionSetArn: TEST_PERMISSION_SET_ARN,
-        meta: expect.objectContaining({ schemaVersion: 2 }),
-      }),
-    );
-  });
-
-  it("should treat ItemAlreadyExists as success for GRANT (idempotent)", async () => {
-    mockCreateUserAssignment.mockRejectedValue(
-      new ItemAlreadyExists("User assignment already exists."),
-    );
-
-    const result = await processAssignment(createInput(), context);
-
-    expect(result.status).toBe("SUCCEEDED");
-  });
-
-  it("rejects an ARN without a permission set ID before calling IDC", async () => {
-    await expect(
-      processAssignment(
-        createInput({ permissionSetArn: "not-a-permission-set-arn" }),
-        context,
-      ),
-    ).rejects.toThrow("Unable to derive permission set ID");
-
-    expect(mockSsoAdminSend).not.toHaveBeenCalled();
-    expect(mockCreateUserAssignment).not.toHaveBeenCalled();
-  });
-
-  it("should call DeleteAccountAssignment and delete assignment for REVOKE USER", async () => {
-    const result = await processAssignment(
-      createInput({ action: "REVOKE" }),
-      context,
-    );
-
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockSsoAdminSend).toHaveBeenCalledWith(
-      expect.any(DeleteAccountAssignmentCommand),
-    );
-    expect(mockDeleteAssignmentsByLeasePrincipal).toHaveBeenCalledWith({
-      principalId: TEST_PRINCIPAL_ID,
-      principalType: "USER",
-      leaseId: TEST_LEASE_ID,
-      permissionSetArn: TEST_PERMISSION_SET_ARN,
-      builtInPermissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
+  it("preserves a terminal grant denial when the conditional reservation delete fails", async () => {
+    const denial = new AccessDeniedException({
+      $metadata: { attempts: 1 },
+      message: "Not authorized to create the assignment",
     });
+    mockSsoAdminSend.mockRejectedValueOnce(denial);
+    vi.mocked(mockPrincipalStore.deleteAssignment).mockRejectedValueOnce(
+      new Error("Conditional check failed"),
+    );
+
+    await expect(
+      processAssignment(createInput(), context),
+    ).rejects.toMatchObject({
+      name: "AssignmentGrantDeniedError",
+      cause: denial,
+    });
+    expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+    expect(mockLogger.warn).toHaveBeenCalledOnce();
   });
 
-  it("should throw when IDC call fails for GRANT", async () => {
-    mockSsoAdminSend.mockRejectedValue(new Error("ConflictException"));
+  it("preserves the IDC failure reason when discarding the first grant fails", async () => {
+    mockSsoAdminSend.mockResolvedValueOnce({
+      $metadata: { attempts: 1 },
+      AccountAssignmentCreationStatus: {
+        Status: "FAILED",
+        FailureReason: "Could not provision the permission set",
+      },
+    });
+    vi.mocked(mockPrincipalStore.deleteAssignment).mockRejectedValueOnce(
+      new Error("Conditional check failed"),
+    );
 
     await expect(processAssignment(createInput(), context)).rejects.toThrow(
-      "ConflictException",
+      "Could not provision the permission set",
     );
-    expect(mockCreateUserAssignment).not.toHaveBeenCalled();
+    expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+    expect(mockLogger.warn).toHaveBeenCalledOnce();
   });
 
-  it("should NOT delete assignment when REVOKE IDC call fails", async () => {
-    mockSsoAdminSend.mockRejectedValue(new Error("IDC unavailable"));
+  it("retains the first grant reservation when a denial has no SDK attempt count", async () => {
+    mockSsoAdminSend.mockRejectedValueOnce(
+      new AccessDeniedException({ $metadata: {}, message: "grant denied" }),
+    );
+    await expect(processAssignment(createInput(), context)).rejects.toThrow(
+      "grant denied",
+    );
+    expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+    expect(mockPrincipalStore.deleteAssignment).not.toHaveBeenCalled();
+  });
 
+  it("retains an uncertain first grant after a timeout and a subsequent denial", async () => {
+    const timeout = new Error("request timed out");
+    mockSsoAdminSend.mockRejectedValueOnce(timeout);
+    await expect(processAssignment(createInput(), context)).rejects.toBe(
+      timeout,
+    );
+    const denial = new AccessDeniedException({
+      $metadata: { attempts: 1 },
+      message: "denied on retry",
+    });
+    mockSsoAdminSend.mockRejectedValueOnce(denial);
     await expect(
-      processAssignment(createInput({ action: "REVOKE" }), context),
-    ).rejects.toThrow("IDC unavailable");
-    expect(mockDeleteAssignmentsByLeasePrincipal).not.toHaveBeenCalled();
-  });
-
-  it("should call DeleteAccountAssignment and delete assignment for REVOKE GROUP", async () => {
-    const result = await processAssignment(
-      createInput({
-        action: "REVOKE",
-        principalId: TEST_GROUP_ID,
-        principalType: "GROUP",
-      }),
-      context,
-    );
-
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockSsoAdminSend).toHaveBeenCalledWith(
-      expect.any(DeleteAccountAssignmentCommand),
-    );
-    expect(mockDeleteAssignmentsByLeasePrincipal).toHaveBeenCalledWith({
-      principalId: TEST_GROUP_ID,
-      principalType: "GROUP",
-      leaseId: TEST_LEASE_ID,
-      permissionSetArn: TEST_PERMISSION_SET_ARN,
-      builtInPermissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
+      processAssignment(createInput(), context),
+    ).rejects.toMatchObject({
+      name: "AssignmentGrantDeniedError",
+      cause: denial,
     });
+    expect(rows).toMatchObject([
+      { status: "PENDING_GRANT", permissionSetArn: TEST_PERMISSION_SET_ARN },
+    ]);
+    expect(mockPrincipalStore.deleteAssignment).not.toHaveBeenCalled();
   });
 
-  it("should succeed with fire-and-forget IDC call (no polling)", async () => {
-    mockSsoAdminSend.mockResolvedValueOnce({});
-
-    const result = await processAssignment(createInput(), context);
-
-    expect(result.status).toBe("SUCCEEDED");
-    // Single IDC call only — no Describe polling
-    expect(mockSsoAdminSend).toHaveBeenCalledTimes(1);
-    expect(mockCreateUserAssignment).toHaveBeenCalled();
+  it("preserves inactive history when a regrant is denied", async () => {
+    const grant = createInput();
+    await processAssignment(grant, context);
+    await processAssignment({ ...grant, action: "REVOKE" }, context);
+    const archived = rows[0];
+    expect(archived).toMatchObject({
+      status: "INACTIVE",
+      permissionSetArn: grant.permissionSetArn,
+    });
+    save.mockClear();
+    const denial = new AccessDeniedException({
+      $metadata: { attempts: 1 },
+      message: "denied on regrant",
+    });
+    mockSsoAdminSend.mockRejectedValueOnce(denial);
+    await expect(processAssignment(grant, context)).rejects.toMatchObject({
+      name: "AssignmentGrantDeniedError",
+      cause: denial,
+    });
+    expect(mockPrincipalStore.deleteAssignment).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(rows).toEqual([archived]);
   });
 
-  it("should treat ResourceNotFoundException from DeleteAccountAssignment as idempotent success", async () => {
-    const notFoundError = Object.assign(new Error("Assignment not found"), {
-      name: "ResourceNotFoundException",
+  it("keeps the existing state when IDC or the subsequent write fails on revoke", async () => {
+    const input = createInput();
+    await processAssignment(input, context);
+    const revoke = { ...input, action: "REVOKE" as const };
+    const denial = new AccessDeniedException({
       $metadata: {},
+      message: "Not authorized to revoke the assignment",
     });
-    Object.setPrototypeOf(
-      notFoundError,
-      (await import("@aws-sdk/client-sso-admin")).ResourceNotFoundException
-        .prototype,
+    mockSsoAdminSend.mockRejectedValueOnce(denial);
+    await expect(processAssignment(revoke, context)).rejects.toBe(denial);
+    expect(rows[0]?.status).toBe("ACTIVE");
+    save.mockRejectedValueOnce(new Error("write conflict"));
+    await expect(processAssignment(revoke, context)).rejects.toThrow(
+      "write conflict",
     );
-    mockSsoAdminSend.mockRejectedValueOnce(notFoundError);
-
-    const result = await processAssignment(
-      createInput({ action: "REVOKE" }),
-      context,
-    );
-
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockDeleteAssignmentsByLeasePrincipal).toHaveBeenCalledWith({
-      principalId: TEST_PRINCIPAL_ID,
-      principalType: "USER",
-      leaseId: TEST_LEASE_ID,
-      permissionSetArn: TEST_PERMISSION_SET_ARN,
-      builtInPermissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
-    });
+    expect(rows[0]?.status).toBe("ACTIVE");
+    await processAssignment(revoke, context);
+    expect(rows[0]?.status).toBe("INACTIVE");
   });
 
-  it("deletes only the requested built-in tuple when revoking a legacy record", async () => {
-    const result = await processAssignment(
-      createInput({
-        action: "REVOKE",
-        permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
-      }),
+  it("archives an accepted grant when IDC reports it is already absent", async () => {
+    const grant = createInput();
+    await processAssignment(grant, context);
+    mockSsoAdminSend.mockRejectedValueOnce(
+      new ResourceNotFoundException({ $metadata: {}, message: "missing" }),
+    );
+    await processAssignment({ ...grant, action: "REVOKE" }, context);
+    expect(rows).toMatchObject([
+      { status: "INACTIVE", permissionSetArn: grant.permissionSetArn },
+    ]);
+  });
+
+  it("records who regranted access on the existing key", async () => {
+    const input = createInput();
+    await processAssignment(input, context);
+    const key = rows[0]?.sk;
+    await processAssignment({ ...input, action: "REVOKE" }, context);
+    await processAssignment(
+      { ...input, requestedBy: "manager@example.com" },
       context,
     );
+    expect(rows).toMatchObject([
+      { sk: key, status: "ACTIVE", addedBy: "manager@example.com" },
+    ]);
+  });
 
-    expect(result.status).toBe("SUCCEEDED");
-    expect(mockDeleteAssignmentsByLeasePrincipal).toHaveBeenCalledWith({
-      principalId: TEST_PRINCIPAL_ID,
-      principalType: "USER",
-      leaseId: TEST_LEASE_ID,
-      permissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
-      builtInPermissionSetArn: TEST_IDC_CONFIG.userPermissionSetArn,
+  it("preserves the row state when IDC returns an explicit failure", async () => {
+    const input = createInput();
+    mockSsoAdminSend.mockResolvedValueOnce({
+      $metadata: { attempts: 1 },
+      AccountAssignmentCreationStatus: {
+        Status: "FAILED",
+        FailureReason: "denied",
+      },
     });
+    await expect(processAssignment(input, context)).rejects.toThrow("denied");
+    expect(rows).toEqual([]);
+    expect(mockPrincipalStore.deleteAssignment).toHaveBeenCalledOnce();
+    await processAssignment(input, context);
+    mockSsoAdminSend.mockResolvedValueOnce({
+      AccountAssignmentDeletionStatus: {
+        Status: "FAILED",
+        FailureReason: "denied",
+      },
+    });
+    await expect(
+      processAssignment({ ...input, action: "REVOKE" }, context),
+    ).rejects.toThrow("denied");
+    expect(rows[0]?.status).toBe("ACTIVE");
+  });
+
+  it("validates the assignment before requesting access", async () => {
+    await expect(
+      processAssignment(createInput({ email: "invalid" }), context),
+    ).rejects.toThrow();
+    expect(mockSsoAdminSend).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a first grant if reserving its row fails", async () => {
+    save.mockRejectedValueOnce(new Error("write failed"));
+    await expect(processAssignment(createInput(), context)).rejects.toThrow(
+      "write failed",
+    );
+    expect(mockSsoAdminSend).not.toHaveBeenCalled();
+  });
+
+  it("retains the row if an SDK retry receives a denial or IDC returns no status", async () => {
+    mockSsoAdminSend.mockRejectedValueOnce(
+      new AccessDeniedException({
+        $metadata: { attempts: 2 },
+        message: "denied on retry",
+      }),
+    );
+    await expect(processAssignment(createInput(), context)).rejects.toThrow(
+      "denied on retry",
+    );
+    expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+    mockSsoAdminSend.mockResolvedValueOnce({});
+    await expect(processAssignment(createInput(), context)).rejects.toThrow();
+    expect(rows).toMatchObject([{ status: "PENDING_GRANT" }]);
+  });
+
+  it("reports a write failure after IDC accepts and records a subsequent accepted retry", async () => {
+    const input = createInput();
+    mockSsoAdminSend.mockResolvedValue({
+      AccountAssignmentCreationStatus: { Status: "IN_PROGRESS" },
+    });
+    const writeError = Object.assign(new Error("DynamoDB write denied"), {
+      name: "AccessDeniedException",
+    });
+    save
+      .mockImplementationOnce(save.getMockImplementation()!)
+      .mockRejectedValueOnce(writeError);
+    await expect(processAssignment(input, context)).rejects.toBe(writeError);
+    expect(mockSsoAdminSend).toHaveBeenCalledOnce();
+    expect(rows).toMatchObject([
+      { status: "PENDING_GRANT", permissionSetArn: input.permissionSetArn },
+    ]);
+    await processAssignment(input, context);
+    expect(rows).toMatchObject([
+      { status: "ACTIVE", permissionSetArn: input.permissionSetArn },
+    ]);
   });
 });
 

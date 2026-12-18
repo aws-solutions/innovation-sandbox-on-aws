@@ -28,8 +28,10 @@ describe("loadPolicyFromFile", () => {
     );
 
     expect(policy.Version).toBe("2012-10-17");
-    expect(policy.Statement).toHaveLength(1);
-    expect(policy.Statement[0]!.Sid).toBe("DenyRegionAccess");
+    expect(policy.Statement.map((s) => s.Sid)).toEqual([
+      "DenyRegionAccess",
+      "DenyGlobalServicesOutsideGlobalRegion",
+    ]);
   });
 
   it("should substitute namespace placeholder", () => {

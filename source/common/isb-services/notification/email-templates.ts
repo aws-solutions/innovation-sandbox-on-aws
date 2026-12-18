@@ -367,6 +367,17 @@ function spendRateAlertParagraph(
 type FrozenByBudgetReason =
   LeaseFrozenEvent<"BudgetExceeded">["Detail"]["reason"];
 
+/**
+ * Hours as email text, with at most 2 decimals: a duration taken from a lease's
+ * dates is rarely a whole number of hours. An absent value prints as before.
+ */
+function formatHours(hours: number | undefined): string {
+  if (hours === undefined) {
+    return String(hours);
+  }
+  return String(Math.round(hours * 100) / 100);
+}
+
 /** The budget a freeze reason names; empty where it carries none. */
 function assignedBudgetClause(budget: number | undefined): string {
   if (budget == null) {
@@ -531,12 +542,12 @@ export namespace EmailTemplates {
       subject: "[Informational] Innovation Sandbox: Lease Threshold Alert",
       htmlBody: `
       <p>Your lease ID: ${event.Detail.leaseId.uuid} for account ID: ${event.Detail.accountId} usage has reached the lease duration threshold
-      of ${event.Detail.leaseDurationInHours - event.Detail.triggeredDurationThreshold} hour(s) against the assigned lease duration ${event.Detail.leaseDurationInHours} hour(s).
+      of ${formatHours(event.Detail.leaseDurationInHours - event.Detail.triggeredDurationThreshold)} hour(s) against the assigned lease duration ${formatHours(event.Detail.leaseDurationInHours)} hour(s).
       Ensure you complete all tasks before your sandbox account access expires.</p>
     `,
       textBody: `
       Your lease ID: ${event.Detail.leaseId.uuid} for account ID: ${event.Detail.accountId} usage has reached the lease duration threshold
-      of ${event.Detail.leaseDurationInHours - event.Detail.triggeredDurationThreshold} hour(s) against the assigned lease duration ${event.Detail.leaseDurationInHours} hour(s).
+      of ${formatHours(event.Detail.leaseDurationInHours - event.Detail.triggeredDurationThreshold)} hour(s) against the assigned lease duration ${formatHours(event.Detail.leaseDurationInHours)} hour(s).
       Ensure you complete all tasks before your sandbox account access expires.
     `,
     };
@@ -597,13 +608,13 @@ export namespace EmailTemplates {
       subject: "[Informational] Innovation Sandbox: Lease Unfrozen",
       htmlBody: `
       <p>The lease ID: ${event.Detail.leaseId.uuid} for account ID: ${event.Detail.accountId} has been unfrozen
-      with the new budget limit of $${event.Detail.maxBudget} and lease duration of ${event.Detail.leaseDurationInHours}
+      with the new budget limit of $${event.Detail.maxBudget} and lease duration of ${formatHours(event.Detail.leaseDurationInHours)}
       hours. Sign in to <a href="${context.webAppUrl}">Innovation Sandbox on AWS</a> to access your sandbox account
       and use within the prescribed limits.</p>
     `,
       textBody: `
       The lease ID: ${event.Detail.leaseId.uuid} for account ID: ${event.Detail.accountId} has been unfrozen
-      with the new budget limit of $${event.Detail.maxBudget} and lease duration of ${event.Detail.leaseDurationInHours}
+      with the new budget limit of $${event.Detail.maxBudget} and lease duration of ${formatHours(event.Detail.leaseDurationInHours)}
       hours. Sign in to Innovation Sandbox on AWS ${context.webAppUrl} to access your sandbox account
       and use within the prescribed limits.
     `,
@@ -706,12 +717,12 @@ export namespace EmailTemplates {
           "[Informational] Innovation Sandbox: Account Clean-up Action based on Lease Duration",
         htmlBody: `
       <p>The resource clean-up process has been initiated for account ID: ${event.Detail.accountId} under lease ID: ${event.Detail.leaseId.uuid}
-      since the lease has reached the maximum lease duration ${event.Detail.reason.leaseDurationInHours} hour(s). You will no longer
+      since the lease has reached the maximum lease duration ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). You will no longer
       be able to access your account. Contact your Innovation Sandbox on AWS administrator or manager for assistance.</p>
     `,
         textBody: `
       The resource clean-up process has been initiated for account ID: ${event.Detail.accountId} under lease ID: ${event.Detail.leaseId.uuid}
-      since the lease has reached the maximum lease duration ${event.Detail.reason.leaseDurationInHours} hour(s). You will no longer
+      since the lease has reached the maximum lease duration ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). You will no longer
       be able to access your account. Contact your Innovation Sandbox on AWS administrator or manager for assistance.
     `,
       };
@@ -727,13 +738,13 @@ export namespace EmailTemplates {
           "[Informational] Innovation Sandbox: Account Clean-up Action based on Lease Duration",
         htmlBody: `
       <p>The resource clean-up process has been initiated for account ID: ${event.Detail.accountId} under lease ID: ${event.Detail.leaseId.uuid}
-      since it has reached the maximum lease duration ${event.Detail.reason.leaseDurationInHours} hour(s). Upon successful clean-up,
+      since it has reached the maximum lease duration ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). Upon successful clean-up,
       the account will be moved to 'Available' OU. You will be notified if any manual intervention is required
       to complete the resource clean-up process.</p>
     `,
         textBody: `
       The resource clean-up process has been initiated for account ID: ${event.Detail.accountId} under lease ID: ${event.Detail.leaseId.uuid}
-      since it has reached the maximum lease duration ${event.Detail.reason.leaseDurationInHours} hour(s). Upon successful clean-up,
+      since it has reached the maximum lease duration ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). Upon successful clean-up,
       the account will be moved to 'Available' OU. You will be notified if any manual intervention is required
       to complete the resource clean-up process.
     `,
@@ -921,14 +932,14 @@ export namespace EmailTemplates {
           "[Informational] Innovation Sandbox: Account Freeze Action based on Lease Duration",
         htmlBody: `
       <p>The account ID: ${event.Detail.accountId} for your lease ID: ${event.Detail.leaseId.uuid} has been frozen since the lease duration
-      has reached the freeze threshold of ${event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold} hour(s) against the total lease
-      duration of ${event.Detail.reason.leaseDurationInHours} hour(s). You will no longer be able to access your account.
+      has reached the freeze threshold of ${formatHours(event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold)} hour(s) against the total lease
+      duration of ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). You will no longer be able to access your account.
       Contact your Innovation Sandbox on AWS administrator or manager for assistance.</p>
     `,
         textBody: `
       The account ID: ${event.Detail.accountId} for your lease ID: ${event.Detail.leaseId.uuid} has been frozen since the lease duration
-      has reached the freeze threshold of ${event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold} hour(s) against the total lease
-      duration of ${event.Detail.reason.leaseDurationInHours} hour(s). You will no longer be able to access your account.
+      has reached the freeze threshold of ${formatHours(event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold)} hour(s) against the total lease
+      duration of ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). You will no longer be able to access your account.
       Contact your Innovation Sandbox on AWS administrator or manager for assistance.
     `,
       };
@@ -944,8 +955,8 @@ export namespace EmailTemplates {
           "[Action Required] Innovation Sandbox: Account Freeze Action based on Lease Duration",
         htmlBody: `
       <p>The account ID: ${event.Detail.accountId} for lease ID: ${event.Detail.leaseId.uuid} has been frozen since the lease duration has
-      reached the freeze threshold of ${event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold} hour(s) against the total lease duration of
-      ${event.Detail.reason.leaseDurationInHours} hour(s). Sandbox users will no longer be able to access this account.
+      reached the freeze threshold of ${formatHours(event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold)} hour(s) against the total lease duration of
+      ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). Sandbox users will no longer be able to access this account.
       The resources being used in the account will continue to be billed. Take one of the following timely
       actions after reviewing your account:
         <p>
@@ -963,8 +974,8 @@ export namespace EmailTemplates {
     `,
         textBody: `
       The account ID: ${event.Detail.accountId} for lease ID: ${event.Detail.leaseId.uuid} has been frozen since the lease duration has
-      reached the freeze threshold of ${event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold} hour(s) against the total lease duration of
-      ${event.Detail.reason.leaseDurationInHours} hour(s). Sandbox users will no longer be able to access this account.
+      reached the freeze threshold of ${formatHours(event.Detail.reason.leaseDurationInHours - event.Detail.reason.triggeredDurationThreshold)} hour(s) against the total lease duration of
+      ${formatHours(event.Detail.reason.leaseDurationInHours)} hour(s). Sandbox users will no longer be able to access this account.
       The resources being used in the account will continue to be billed. Take one of the following timely
       actions after reviewing your account:
         a) To continue using the account beyond its lease duration, use Innovation Sandbox on AWS

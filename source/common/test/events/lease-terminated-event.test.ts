@@ -41,4 +41,65 @@ describe("getLeaseTerminatedReason", () => {
       });
     },
   );
+
+  describe("Expired", () => {
+    const startDate = "2026-12-01T09:00:00.000Z";
+
+    function expiredLease(props: {
+      expirationDate?: string;
+      leaseDurationInHours?: number;
+    }) {
+      return {
+        ...generateSchemaData(PersistedMonitoredLeaseSchema, {
+          status: "Active",
+          startDate,
+        }),
+        expirationDate: props.expirationDate,
+        leaseDurationInHours: props.leaseDurationInHours,
+      };
+    }
+
+    test("reports the hours from the dates when no duration is stored", () => {
+      const lease = expiredLease({
+        expirationDate: "2026-12-03T09:00:00.000Z",
+      });
+
+      expect(getLeaseTerminatedReason("Expired", lease)).toEqual({
+        type: "Expired",
+        leaseDurationInHours: 48,
+      });
+    });
+
+    test("reports the hours from the dates over an out-of-date stored duration", () => {
+      const lease = expiredLease({
+        expirationDate: "2026-12-04T09:00:00.000Z",
+        leaseDurationInHours: 24,
+      });
+
+      expect(getLeaseTerminatedReason("Expired", lease)).toEqual({
+        type: "Expired",
+        leaseDurationInHours: 72,
+      });
+    });
+
+    test("falls back to the stored duration when the expiration is not after the start", () => {
+      const lease = expiredLease({
+        expirationDate: startDate,
+        leaseDurationInHours: 24,
+      });
+
+      expect(getLeaseTerminatedReason("Expired", lease)).toEqual({
+        type: "Expired",
+        leaseDurationInHours: 24,
+      });
+    });
+
+    test("throws when neither the dates nor the stored value give a duration", () => {
+      const lease = expiredLease({});
+
+      expect(() => getLeaseTerminatedReason("Expired", lease)).toThrow(
+        "Lease duration is expected to be defined for this flow.",
+      );
+    });
+  });
 });

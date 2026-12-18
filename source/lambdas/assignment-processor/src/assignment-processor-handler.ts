@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import type {
 import { AssignmentCreatedEvent } from "@amzn/innovation-sandbox-commons/events/assignment-created-event.js";
 import { AssignmentRemovedEvent } from "@amzn/innovation-sandbox-commons/events/assignment-removed-event.js";
 import { IsbServices } from "@amzn/innovation-sandbox-commons/isb-services/index.js";
+import { releaseAssignmentProcessingLock } from "@amzn/innovation-sandbox-commons/isb-services/lease-assignment/index.js";
 import {
   AssignmentProcessorEnvironment,
   AssignmentProcessorEnvironmentSchema,
@@ -29,6 +31,7 @@ import {
   CriticalLockIntents,
   DesiredAssignmentWithDisplay,
   LeaseLockIntentSchema,
+  OverridableLockIntents,
 } from "@amzn/innovation-sandbox-shared/types/lease.js";
 import {
   PrincipalTypeSchema,
@@ -171,7 +174,26 @@ async function handleAssignmentProcessor(
 
   switch (validatedEvent.action) {
     case "FAN_OUT":
-      return handleFanOut(validatedEvent, context);
+      try {
+        return await handleFanOut(validatedEvent, context);
+      } catch (error) {
+        // A failed fan-out never reaches HANDLE_COMPLETION to release its lock.
+        if (
+          (OverridableLockIntents as readonly string[]).includes(
+            validatedEvent.intent,
+          )
+        ) {
+          await releaseAssignmentProcessingLock(
+            {
+              leaseId: validatedEvent.leaseId,
+              userEmail: validatedEvent.leaseOwnerEmail,
+              lockOwnerId: validatedEvent.lockOwnerId,
+            },
+            { leaseStore: IsbServices.leaseStore(context.env), logger },
+          );
+        }
+        throw error;
+      }
     case "HANDLE_COMPLETION":
       return handleCompletion(validatedEvent, context);
     default:
@@ -225,20 +247,23 @@ async function handleFanOut(
     );
   }
 
-  const currentRecords = await principalStore.getAssignmentsForLease({
-    leaseId: input.leaseId,
-  });
+  const { result: currentRecords, error } =
+    await principalStore.getAssignmentsForLease({
+      leaseId: input.leaseId,
+      allPages: true,
+    });
+  if (error) throw new Error(error);
 
   const { workItems, preExistingPrincipals } = await buildWorkItems(
     desiredAssignments,
-    currentRecords.result,
+    currentRecords,
     idcStackConfigStore,
     lease.defaultPermissionSetArn,
   );
 
   logger.info("FAN_OUT complete", {
     desiredCount: desiredAssignments.length,
-    currentRecordCount: currentRecords.result.length,
+    currentRecordCount: currentRecords.length,
     workItemCount: workItems.length,
   });
 
@@ -290,15 +315,14 @@ async function handleCompletion(
       isCriticalIntent ? [] : desiredAssignments.map(principalKey),
     );
 
-    // Read current assignment records (post-processing state)
-    const currentRecords = await principalStore.getAssignmentsForLease({
-      leaseId: input.leaseId,
-    });
-
+    const { result: currentRecords, error } =
+      await principalStore.getAssignmentsForLease({
+        leaseId: input.leaseId,
+        allPages: true,
+      });
+    if (error) throw new Error(error);
     const currentPrincipalKeys = new Set(
-      currentRecords.result.map((record) =>
-        principalKey(principalFromRecord(record)),
-      ),
+      currentRecords.map((record) => principalKey(principalFromRecord(record))),
     );
 
     // Derive events: only emit for principals that were actually processed in this execution
@@ -313,7 +337,7 @@ async function handleCompletion(
     // AssignmentCreated: was fanned out, is in desired, has a record, AND was NOT pre-existing
     const createdEvents = [
       ...new Map(
-        currentRecords.result.map((record) => [
+        currentRecords.map((record) => [
           principalKey(principalFromRecord(record)),
           record,
         ]),
@@ -377,7 +401,7 @@ async function handleCompletion(
     await emitCompletionMetrics({
       input,
       desiredAssignments: isCriticalIntent ? [] : desiredAssignments,
-      currentRecords: currentRecords.result,
+      currentRecords,
       leaseDefaultPermissionSetArn: leaseResult.result?.defaultPermissionSetArn,
       idcStackConfigStore,
     });

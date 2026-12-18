@@ -1,10 +1,13 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import {
+  AccessDeniedException,
   CreateAccountAssignmentCommand,
+  type CreateAccountAssignmentCommandInput,
   DeleteAccountAssignmentCommand,
+  type DeleteAccountAssignmentCommandInput,
   ResourceNotFoundException,
-  SSOAdminClient,
   TargetType,
 } from "@aws-sdk/client-sso-admin";
 import { randomUUID } from "node:crypto";
@@ -15,20 +18,23 @@ import {
   base64DecodeCompositeKey,
   base64EncodeCompositeKey,
 } from "@amzn/innovation-sandbox-commons/data/encoding.js";
-import { IdcStackConfigStore } from "@amzn/innovation-sandbox-commons/data/idc-stack-config/ssm-idc-stack-config-store.js";
+import { ValidationException } from "@amzn/innovation-sandbox-commons/data/global-config/global-config-utils.js";
 import { LeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
 import { type PersistedLease } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
 import {
   assignmentSk,
+  groupPk,
   parseAssignmentSk,
   userPk,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal-dynamodb-keys.js";
 import { PrincipalStore } from "@amzn/innovation-sandbox-commons/data/principal/principal-store.js";
 import {
+  isActiveAssignment,
+  type PersistedAssignment,
+  PersistedAssignmentSchema,
   PersistedGroupAssignment,
   PersistedUserAssignment,
   PersistedUserAssignmentKeySchema,
-  PrincipalSchemaVersion,
 } from "@amzn/innovation-sandbox-commons/data/principal/principal.js";
 import { AssignmentRequestedEvent } from "@amzn/innovation-sandbox-commons/events/assignment-requested-event.js";
 import { getGroupMemberships } from "@amzn/innovation-sandbox-commons/isb-services/group-membership/index.js";
@@ -55,9 +61,9 @@ import {
 import { permissionSetIdFromArn } from "@amzn/innovation-sandbox-shared/types/permission-set.js";
 import type { PrincipalType } from "@amzn/innovation-sandbox-shared/types/principal.js";
 
-import { ItemAlreadyExists } from "@amzn/innovation-sandbox-commons/data/errors.js";
 import {
   AssignmentAction,
+  AssignmentGrantDeniedError,
   AssignmentProcessingLock,
   type AssignmentProcessingLockPlan,
   type AssignmentSyncStatus,
@@ -220,9 +226,8 @@ export async function publishAssignmentProcessingRequest(
 /**
  * Best-effort release of a lock acquired via acquireAssignmentProcessingLock.
  *
- * Used to compensate when the caller's own work fails after acquiring the lock
- * but before publishing. A release failure is logged and swallowed so it never
- * shadows the original error — the lock expires on its own regardless.
+ * Release only the caller's lock on failure. A release error is logged so the
+ * caller can propagate the original failure. The lock also has an expiry.
  */
 export async function releaseAssignmentProcessingLock(
   lock: Pick<AssignmentProcessingLock, "leaseId" | "userEmail" | "lockOwnerId">,
@@ -920,119 +925,202 @@ async function shouldPrincipalHaveAccess(
   });
 }
 
-/**
- * Persists the grant record to the Principal Table after a successful IDC assignment.
- * ItemAlreadyExists is treated as success (idempotent).
- */
-async function persistGrantRecord(
+function buildActiveAssignment(
   input: ProcessAssignmentInput,
-  permissionSetId: string,
-  principalStore: PrincipalStore,
-  logger: ProcessAssignmentServices["logger"],
-): Promise<void> {
-  const { leaseId, principalId, principalType } = input;
-  const timestamp = nowAsIsoDatetimeString();
-  const sk = assignmentSk(leaseId, permissionSetId);
-  const meta = {
-    createdTime: timestamp,
-    lastEditTime: timestamp,
-    schemaVersion: PrincipalSchemaVersion,
+  previous?: PersistedAssignment,
+): PersistedAssignment {
+  const common = {
+    sk:
+      previous?.sk ??
+      assignmentSk(input.leaseId, resolvePermissionSetId(input)),
+    ...(previous?.meta && { meta: previous.meta }),
+    status: "ACTIVE" as const,
+    leaseId: input.leaseId,
+    accountId: input.accountId,
+    permissionSetArn: input.permissionSetArn,
+    leaseOwnerEmail: input.leaseOwnerEmail ?? "",
+    addedBy: input.requestedBy ?? "",
+    addedDate: nowAsIsoDatetimeString(),
   };
-  try {
-    if (principalType === "USER") {
-      await principalStore.createUserAssignment({
-        pk: `user#${principalId}`,
-        sk,
-        userId: principalId,
-        principalType: "USER",
-        leaseId,
-        displayName: input.displayName,
-        assigneeEmail: input.email ?? "", // Enriched by Processor from SQS message
-        leaseOwnerEmail: input.leaseOwnerEmail ?? "",
-        accountId: input.accountId,
-        permissionSetArn: input.permissionSetArn,
-        addedBy: input.requestedBy ?? "",
-        addedDate: timestamp,
-        meta,
-      });
-    } else {
-      await principalStore.createGroupAssignment({
-        pk: `group#${principalId}`,
-        sk,
-        leaseId,
-        groupId: principalId,
-        principalType: "GROUP",
-        displayName: input.displayName ?? principalId,
-        leaseOwnerEmail: input.leaseOwnerEmail ?? "",
-        accountId: input.accountId,
-        permissionSetArn: input.permissionSetArn,
-        addedBy: input.requestedBy ?? "",
-        addedDate: timestamp,
-        meta,
-      });
-    }
-  } catch (error: unknown) {
-    // ItemAlreadyExists means the record exists — that's fine (idempotent).
-    if (error instanceof ItemAlreadyExists) {
-      logger.info("Assignment record already exists (idempotent success)", {
-        leaseId,
-        principalId,
-      });
-    } else {
-      throw error;
-    }
+  switch (input.principalType) {
+    case "USER":
+      return {
+        ...common,
+        pk: userPk(input.principalId),
+        principalType: input.principalType,
+        userId: input.principalId,
+        assigneeEmail: input.email ?? "",
+        ...(input.displayName && { displayName: input.displayName }),
+      };
+    case "GROUP":
+      return {
+        ...common,
+        pk: groupPk(input.principalId),
+        principalType: input.principalType,
+        groupId: input.principalId,
+        displayName: input.displayName || input.principalId,
+      };
   }
 }
 
-/**
- * Processes a single IDC assignment operation.
- *
- * - GRANT: calls CreateAccountAssignment, then writes assignment record to Principal Table
- * - REVOKE: calls DeleteAccountAssignment, then deletes the assignment record from Principal Table
- *
- * @throws on IDC API failure (caller reports failure to Step Function)
- */
 export async function processAssignment(
   input: ProcessAssignmentInput,
   context: ProcessAssignmentServices,
 ): Promise<ProcessAssignmentResult> {
-  const { leaseId, action, principalId, principalType } = input;
-  const { principalStore, ssoAdminClient, idcStackConfigStore, logger } =
-    context;
-
+  const { action, principalId, principalType } = input;
+  const { principalStore, idcStackConfigStore } = context;
+  const config = await idcStackConfigStore.get();
   if (action === "GRANT") {
     const permissionSetId = resolvePermissionSetId(input);
-    await executeGrant(
-      input,
-      ssoAdminClient,
-      idcStackConfigStore,
-      principalStore,
-    );
-    logger.info("IDC CreateAccountAssignment succeeded", {
-      leaseId,
-      principalId,
-      principalType,
-    });
+    const cache =
+      input.permissionSetArn === config.userPermissionSetArn
+        ? undefined
+        : await principalStore.getPermissionSetCacheItem(permissionSetId);
+    assertPermissionSetGrantAllowed(input.permissionSetArn, config, cache);
+  }
+  // The legacy lease key and the permission-set-specific key can both represent this assignment.
+  const matchingRows = await principalStore.getMatchingAssignmentRows({
+    ...input,
+    builtInPermissionSetArn: config.userPermissionSetArn,
+  });
+  if (
+    matchingRows.some(
+      (row) => row.accountId && row.accountId !== input.accountId,
+    )
+  )
+    throw new ValidationException("Assignment belongs to another account");
+  const request = {
+    InstanceArn: config.ssoInstanceArn,
+    PermissionSetArn: input.permissionSetArn,
+    PrincipalId: principalId,
+    PrincipalType: principalType,
+    TargetId: input.accountId,
+    TargetType: TargetType.AWS_ACCOUNT,
+  };
 
-    // After IDC success, write the record to Principal Table.
-    // ItemAlreadyExists is treated as success (idempotent).
-    await persistGrantRecord(input, permissionSetId, principalStore, logger);
-  } else {
-    await executeRevoke(
-      input,
-      ssoAdminClient,
-      idcStackConfigStore,
-      principalStore,
-    );
-    logger.info("IDC DeleteAccountAssignment succeeded, record removed", {
-      leaseId,
-      principalId,
-      principalType,
-    });
-    // Record deleted by executeRevoke
+  const activeRows = matchingRows.filter(isActiveAssignment);
+  switch (action) {
+    case "GRANT":
+      if (activeRows.length === 0) {
+        await executeGrant(input, matchingRows[0], request, context);
+      }
+      break;
+    case "REVOKE":
+      if (activeRows.length > 0) {
+        await executeRevoke(input, activeRows, request, context);
+      }
+      break;
+  }
+  return { status: "SUCCEEDED", principalId, principalType, action };
+}
+
+async function executeGrant(
+  input: ProcessAssignmentInput,
+  previous: PersistedAssignment | undefined,
+  request: CreateAccountAssignmentCommandInput,
+  { principalStore, ssoAdminClient, logger }: ProcessAssignmentServices,
+) {
+  const assignment = PersistedAssignmentSchema.parse(
+    buildActiveAssignment(input, previous),
+  );
+  // Refresh a pending row on redelivery. Its version identifies this attempt to
+  // concurrent workers and its timestamp bounds how long the worker can submit.
+  const reserved =
+    previous?.status === "INACTIVE"
+      ? previous
+      : await principalStore.saveAssignmentState(
+          { ...assignment, status: "PENDING_GRANT" },
+          previous,
+        );
+
+  // A denial on a retry cannot rule out acceptance of an earlier request.
+  async function discardDefiniteFirstFailure(attempts?: number) {
+    if (previous || attempts !== 1) return;
+    try {
+      await principalStore.deleteAssignment({
+        principalId: input.principalId,
+        principalType: input.principalType,
+        sk: reserved.sk,
+        expectedState: { meta: reserved.meta },
+      });
+    } catch (cleanupError) {
+      logger.warn(
+        "Failed to clear the pending assignment after grant failure",
+        {
+          leaseId: input.leaseId,
+          principalId: input.principalId,
+          permissionSetArn: input.permissionSetArn,
+          error:
+            cleanupError instanceof Error
+              ? cleanupError.message
+              : String(cleanupError),
+        },
+      );
+    }
   }
 
-  return { status: "SUCCEEDED", principalId, principalType, action };
+  const response = await ssoAdminClient
+    .send(new CreateAccountAssignmentCommand(request))
+    .catch(async (error: unknown) => {
+      if (error instanceof AccessDeniedException) {
+        await discardDefiniteFirstFailure(error.$metadata.attempts);
+        throw new AssignmentGrantDeniedError(error);
+      }
+      throw error;
+    });
+  const result = response.AccountAssignmentCreationStatus;
+  if (result?.Status === "FAILED") {
+    await discardDefiniteFirstFailure(response.$metadata?.attempts);
+    throw new Error(result.FailureReason ?? "IDC grant failed");
+  }
+  if (result?.Status !== "SUCCEEDED" && result?.Status !== "IN_PROGRESS") {
+    throw new Error(
+      "IDC CreateAccountAssignment returned no recognized creation status",
+    );
+  }
+  logger.info("IDC grant accepted", {
+    leaseId: input.leaseId,
+    accountId: input.accountId,
+    principalId: input.principalId,
+    principalType: input.principalType,
+    permissionSetArn: input.permissionSetArn,
+    requestId: result?.RequestId,
+  });
+  await principalStore.saveAssignmentState(
+    { ...assignment, meta: reserved.meta },
+    reserved,
+  );
+}
+
+async function executeRevoke(
+  input: ProcessAssignmentInput,
+  activeRows: readonly PersistedAssignment[],
+  request: DeleteAccountAssignmentCommandInput,
+  { principalStore, ssoAdminClient, logger }: ProcessAssignmentServices,
+) {
+  const response = await ssoAdminClient
+    .send(new DeleteAccountAssignmentCommand(request))
+    .catch((error: unknown) => {
+      if (!(error instanceof ResourceNotFoundException)) throw error;
+    });
+  const deletion = response?.AccountAssignmentDeletionStatus;
+  if (deletion?.Status === "FAILED")
+    throw new Error(deletion.FailureReason ?? "IDC revoke failed");
+  for (const row of activeRows) {
+    await principalStore.saveAssignmentState(
+      {
+        ...row,
+        accountId: input.accountId,
+        status: "INACTIVE",
+      },
+      row,
+    );
+  }
+  logger.info("IDC revoke accepted, assignment marked inactive", {
+    leaseId: input.leaseId,
+    principalId: input.principalId,
+    principalType: input.principalType,
+  });
 }
 
 function resolvePermissionSetId(input: ProcessAssignmentInput): string {
@@ -1176,71 +1264,6 @@ export function validateAssignmentCount(
       `Maximum of ${MAX_ASSIGNMENTS} total assignments allowed.`,
     );
   }
-}
-
-async function executeGrant(
-  input: ProcessAssignmentInput,
-  ssoAdminClient: SSOAdminClient,
-  idcStackConfigStore: IdcStackConfigStore,
-  principalStore: PrincipalStore,
-): Promise<void> {
-  const config = await idcStackConfigStore.get();
-  // Executed inside the worker throttle: do not authorize from an earlier API,
-  // queue, or warm-container snapshot. Revokes never depend on this cache.
-  const cacheItem =
-    input.permissionSetArn === config.userPermissionSetArn
-      ? undefined
-      : await principalStore.getPermissionSetCacheItem(
-          resolvePermissionSetId(input),
-        );
-  assertPermissionSetGrantAllowed(input.permissionSetArn, config, cacheItem);
-  await ssoAdminClient.send(
-    new CreateAccountAssignmentCommand({
-      InstanceArn: config.ssoInstanceArn,
-      PermissionSetArn: input.permissionSetArn,
-      PrincipalId: input.principalId,
-      PrincipalType: input.principalType,
-      TargetId: input.accountId,
-      TargetType: TargetType.AWS_ACCOUNT,
-    }),
-  );
-}
-
-async function executeRevoke(
-  input: ProcessAssignmentInput,
-  ssoAdminClient: SSOAdminClient,
-  idcStackConfigStore: IdcStackConfigStore,
-  principalStore: PrincipalStore,
-): Promise<void> {
-  const config = await idcStackConfigStore.get();
-
-  // Treat ResourceNotFoundException as idempotent success —
-  // the assignment was already removed (e.g. by a concurrent revocation).
-  await ssoAdminClient
-    .send(
-      new DeleteAccountAssignmentCommand({
-        InstanceArn: config.ssoInstanceArn,
-        PermissionSetArn: input.permissionSetArn,
-        PrincipalId: input.principalId,
-        PrincipalType: input.principalType,
-        TargetId: input.accountId,
-        TargetType: TargetType.AWS_ACCOUNT,
-      }),
-    )
-    .catch((error: unknown) => {
-      if (error instanceof ResourceNotFoundException) {
-        return undefined;
-      }
-      throw error;
-    });
-
-  await principalStore.deleteAssignmentsByLeasePrincipal({
-    principalId: input.principalId,
-    principalType: input.principalType,
-    leaseId: input.leaseId,
-    permissionSetArn: input.permissionSetArn,
-    builtInPermissionSetArn: config.userPermissionSetArn,
-  });
 }
 
 const DEFAULT_LEASES_FOR_USER_PAGE_SIZE = 50;

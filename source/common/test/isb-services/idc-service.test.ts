@@ -367,6 +367,7 @@ describe("Idc service api", () => {
 
   describe("Permission set discovery", () => {
     const namespace = "test-namespace";
+    const managementTaggingClient = new ResourceGroupsTaggingAPIClient({});
     const registeredPermissionSetArn =
       "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-1234567890abcdef";
     const secondPermissionSetArn =
@@ -398,7 +399,10 @@ describe("Idc service api", () => {
         });
 
       await expect(
-        idcService.listRegisteredPermissionSets(namespace),
+        idcService.listRegisteredPermissionSets(
+          namespace,
+          managementTaggingClient,
+        ),
       ).resolves.toEqual([
         {
           permissionSetArn: registeredPermissionSetArn,
@@ -449,7 +453,10 @@ describe("Idc service api", () => {
         })
         .resolves({ PermissionSet: { Name: "SecondProfile" } });
 
-      const result = await idcService.listRegisteredPermissionSets(namespace);
+      const result = await idcService.listRegisteredPermissionSets(
+        namespace,
+        managementTaggingClient,
+      );
 
       expect(result.map((permissionSet) => permissionSet.name)).toEqual([
         "FirstProfile",
@@ -487,7 +494,10 @@ describe("Idc service api", () => {
         .resolves({ PermissionSet: { Name: "ValidProfile" } });
 
       await expect(
-        idcService.listRegisteredPermissionSets(namespace),
+        idcService.listRegisteredPermissionSets(
+          namespace,
+          managementTaggingClient,
+        ),
       ).resolves.toEqual([
         {
           permissionSetArn: secondPermissionSetArn,
@@ -525,7 +535,10 @@ describe("Idc service api", () => {
         })
         .resolves({ PermissionSet: { Name: "SurvivingProfile" } });
 
-      const result = await idcService.listRegisteredPermissionSets(namespace);
+      const result = await idcService.listRegisteredPermissionSets(
+        namespace,
+        managementTaggingClient,
+      );
 
       expect(result.map((permissionSet) => permissionSet.name)).toEqual([
         "SurvivingProfile",
@@ -538,7 +551,10 @@ describe("Idc service api", () => {
         .rejects(new Error("Access denied"));
 
       await expect(
-        idcService.listRegisteredPermissionSets(namespace),
+        idcService.listRegisteredPermissionSets(
+          namespace,
+          managementTaggingClient,
+        ),
       ).rejects.toThrow("Access denied");
     });
 
@@ -551,7 +567,10 @@ describe("Idc service api", () => {
         .rejects(new Error("Access denied"));
 
       await expect(
-        idcService.listRegisteredPermissionSets(namespace),
+        idcService.listRegisteredPermissionSets(
+          namespace,
+          managementTaggingClient,
+        ),
       ).rejects.toThrow("Access denied");
     });
 
@@ -559,7 +578,10 @@ describe("Idc service api", () => {
       resourceGroupsTaggingApiMock.on(GetResourcesCommand).resolves({});
 
       await expect(
-        idcService.listRegisteredPermissionSets(namespace),
+        idcService.listRegisteredPermissionSets(
+          namespace,
+          managementTaggingClient,
+        ),
       ).resolves.toEqual([]);
       expect(
         ssoAdminMock.commandCalls(DescribePermissionSetCommand),

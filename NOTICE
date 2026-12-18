@@ -1129,6 +1129,7 @@ type-detect under the MIT license.
 @amzn/innovation-sandbox-cost-allocation-tag-activator under the Apache-2.0 license.
 @amzn/innovation-sandbox-deployment-uuid under the Apache-2.0 license.
 @amzn/innovation-sandbox-idc-configurer under the Apache-2.0 license.
+@amzn/innovation-sandbox-log-group-retention under the Apache-2.0 license.
 @amzn/innovation-sandbox-observability-sinks under the Apache-2.0 license.
 @amzn/innovation-sandbox-organization-integrations under the Apache-2.0 license.
 @amzn/innovation-sandbox-shared-json-param-parser under the Apache-2.0 license.

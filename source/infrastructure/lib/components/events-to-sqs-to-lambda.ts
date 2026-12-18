@@ -5,7 +5,6 @@ import { IsbKmsKeys } from "@amzn/innovation-sandbox-infrastructure/components/k
 import { Duration } from "aws-cdk-lib";
 import { Rule, RuleProps } from "aws-cdk-lib/aws-events";
 import { SqsQueue, SqsQueueProps } from "aws-cdk-lib/aws-events-targets";
-import { ServicePrincipal } from "aws-cdk-lib/aws-iam";
 import { IFunction } from "aws-cdk-lib/aws-lambda";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
@@ -79,7 +78,9 @@ export class EventsToSqsToLambda extends Construct {
         ...props.sqsQueueProps,
       }),
     );
-    this.queue.grantSendMessages(new ServicePrincipal("events.amazonaws.com"));
+    // The SqsQueue target already grants events.amazonaws.com send (and key)
+    // access, conditioned on this account. An extra unconditioned grant here
+    // would reopen the confused-deputy path on the queue and the KMS key.
 
     props.lambdaFunction.addEventSource(
       new SqsEventSource(this.queue, {
@@ -87,7 +88,7 @@ export class EventsToSqsToLambda extends Construct {
       }),
     );
 
-    kmsKey.grantEncryptDecrypt(new ServicePrincipal("events.amazonaws.com"));
-    kmsKey.grantEncryptDecrypt(new ServicePrincipal("sqs.amazonaws.com"));
+    IsbKmsKeys.grantServiceInThisAccount(kmsKey, "events.amazonaws.com");
+    IsbKmsKeys.grantServiceInThisAccount(kmsKey, "sqs.amazonaws.com");
   }
 }

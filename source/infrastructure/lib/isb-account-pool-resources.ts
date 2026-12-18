@@ -250,6 +250,10 @@ export function addIsbAccountPoolResources(
     new Policy(scope, "OrganizationsPolicy", {
       statements: [
         new PolicyStatement({
+          actions: ["tag:GetResources"],
+          resources: ["*"], // GetResources does not support resource-level permissions.
+        }),
+        new PolicyStatement({
           actions: [
             "organizations:ListOrganizationalUnitsForParent",
             "organizations:ListAccountsForParent",

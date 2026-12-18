@@ -20,6 +20,7 @@ import {
   RecordCostObservationInput,
 } from "@amzn/innovation-sandbox-commons/isb-services/cost-history/index.js";
 import { futureTtl } from "@amzn/innovation-sandbox-commons/test/lambdas/fixtures.js";
+import { parseDatetime } from "@amzn/innovation-sandbox-commons/utils/time-utils.js";
 import { MonitoredLease } from "@amzn/innovation-sandbox-shared/types/lease.js";
 
 const lease = {
@@ -708,10 +709,34 @@ describe("buildCostObservation", () => {
         calculateCostHistoryTtl({
           retentionDays: RETENTION_DAYS,
           expirationDate: lease.expirationDate,
-          startDate: lease.startDate,
-          leaseDurationInHours: lease.leaseDurationInHours,
         }),
       );
+    });
+
+    it("anchors the ttl on the insert, not the stored duration, when the lease has no expiration", () => {
+      // The stored duration can predate an expiration edit, so its end is not
+      // the lease's end.
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime("2026-10-01T00:00:00.000Z");
+        const row = buildCostObservation(
+          inputWith({
+            lease: { ...lease, expirationDate: undefined },
+            source: { kind: "TAG", buckets: { "2026-08-11": { amount: 1 } } },
+          }),
+          undefined,
+        );
+
+        expect(row?.ttl).toBe(
+          Math.floor(
+            parseDatetime("2026-10-01T00:00:00.000Z")
+              .plus({ days: RETENTION_DAYS })
+              .valueOf() / 1000,
+          ),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

@@ -116,11 +116,6 @@ export function addIsbIdcResources(
         }),
         new PolicyStatement({
           effect: Effect.ALLOW,
-          actions: ["tag:GetResources"],
-          resources: ["*"],
-        }),
-        new PolicyStatement({
-          effect: Effect.ALLOW,
           actions: ["sso:ListPermissionSetsProvisionedToAccount"],
           resources: [
             props.ssoInstanceArn,

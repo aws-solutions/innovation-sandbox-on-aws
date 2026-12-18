@@ -1,5 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
+
 import { Logger } from "@aws-lambda-powertools/logger";
 import { Tracer } from "@aws-lambda-powertools/tracer";
 import { SSOAdminClient } from "@aws-sdk/client-sso-admin";
@@ -258,6 +259,13 @@ export type AssignmentProcessingLockPlan = Omit<
   AssignmentProcessingLock,
   "lock" | "desiredCount"
 > & { timeoutSeconds: number };
+
+export class AssignmentGrantDeniedError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+    this.name = "AssignmentGrantDeniedError";
+  }
+}
 
 export class MaxAssignmentsExceededError extends Error {
   constructor(message: string) {

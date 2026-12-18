@@ -16,6 +16,7 @@ import {
 } from "@amzn/innovation-sandbox-commons/data/lease-cost-history/lease-cost-history.js";
 import { LeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
 import {
+  effectiveLeaseDurationInHours,
   newestCopyOfEachLease,
   PersistedMonitoredLease,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
@@ -963,8 +964,6 @@ function breachRowTtl(props: {
   return calculateCostHistoryTtl({
     retentionDays: props.retentionDays,
     expirationDate: lease.expirationDate,
-    startDate: lease.startDate,
-    leaseDurationInHours: lease.leaseDurationInHours,
   });
 }
 
@@ -1216,7 +1215,7 @@ function durationEvents(
       reason: {
         type: "Expired",
         triggeredDurationThreshold: freezing.hoursRemaining,
-        leaseDurationInHours: lease.leaseDurationInHours!,
+        leaseDurationInHours: effectiveLeaseDurationInHours(lease)!,
       },
     });
   }

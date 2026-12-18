@@ -20,6 +20,7 @@ import { IsbKmsKeys } from "@amzn/innovation-sandbox-infrastructure/components/k
 import { getContextFromMapping } from "@amzn/innovation-sandbox-infrastructure/helpers/cdk-context";
 import {
   getIdcRoleArn,
+  getOrgMgtRoleArn,
   IntermediateRole,
 } from "@amzn/innovation-sandbox-infrastructure/helpers/isb-roles";
 import {
@@ -32,6 +33,7 @@ import { IsbComputeStack } from "@amzn/innovation-sandbox-infrastructure/isb-com
 export interface PrincipalCacheSyncProps {
   namespace: string;
   idcAccountId: string;
+  orgMgtAccountId: string;
   eventBus: IEventBus;
 }
 
@@ -64,6 +66,11 @@ export class PrincipalCacheSync extends Construct {
         IDC_CONFIG_PARAM_ARN:
           IsbComputeStack.sharedSpokeConfig.parameterArns.idcConfigParamArn,
         IDC_ROLE_ARN: getIdcRoleArn(scope, props.namespace, props.idcAccountId),
+        ORG_MGT_ROLE_ARN: getOrgMgtRoleArn(
+          scope,
+          props.namespace,
+          props.orgMgtAccountId,
+        ),
         INTERMEDIATE_ROLE_ARN: IntermediateRole.getRoleArn(),
         IDC_ACCOUNT_ID: props.idcAccountId,
         ISB_NAMESPACE: props.namespace,

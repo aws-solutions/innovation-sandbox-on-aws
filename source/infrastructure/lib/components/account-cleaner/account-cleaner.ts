@@ -306,17 +306,23 @@ export class AccountCleaner extends Construct {
       },
     );
 
-    // Durable execution IAM permissions
-    durableCleanupLambda.lambdaFunction.addToRolePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: [
-          "lambda:CheckpointDurableExecution",
-          "lambda:GetDurableExecutionState",
-        ],
-        resources: ["*"],
-      }),
-    );
+    // Durable execution IAM permissions, scoped to this function's own durable
+    // executions (`<function-arn>:<version>/durable-execution/...`). A standalone
+    // Policy rather than addToRolePolicy: the function depends on its role's
+    // default policy, so naming the function ARN there would be a cycle.
+    new Policy(this, "DurableExecutionPolicy", {
+      roles: [durableCleanupLambda.lambdaFunction.role!],
+      statements: [
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "lambda:CheckpointDurableExecution",
+            "lambda:GetDurableExecutionState",
+          ],
+          resources: [`${durableCleanupLambda.lambdaFunction.functionArn}:*`],
+        }),
+      ],
+    });
     durableCleanupLambda.lambdaFunction.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,

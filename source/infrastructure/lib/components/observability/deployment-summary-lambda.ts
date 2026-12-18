@@ -18,6 +18,7 @@ import {
 } from "@amzn/innovation-sandbox-commons/utils/m2m-role-arn";
 import { IsbLambdaFunction } from "@amzn/innovation-sandbox-infrastructure/components/isb-lambda-function";
 import { AnonymizedMetricsProps } from "@amzn/innovation-sandbox-infrastructure/components/observability/anonymized-metrics-reporting";
+import { getSolutionContext } from "@amzn/innovation-sandbox-infrastructure/helpers/cdk-context";
 import {
   getOrgMgtRoleArn,
   IntermediateRole,
@@ -58,6 +59,7 @@ export class DeploymentSummaryLambda extends Construct {
       handler: "handler",
       namespace: props.namespace,
       environment: {
+        DEPLOYMENT_METHOD: getSolutionContext(this.node).deploymentMethod,
         CONFIG_TABLE_NAME: configTableName,
         METRICS_URL: props.metricsUrl,
         SOLUTION_ID: props.solutionId,

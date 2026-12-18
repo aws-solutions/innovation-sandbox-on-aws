@@ -189,6 +189,10 @@ export function validateSandboxSpacesFields(
  * monitored leases) when present, else the configured leaseDurationInHours.
  */
 function leaseDurationInHours(lease: PersistedLease): number | undefined {
+  if (lease.status === "Provisioning") {
+    // The expiration is set at publish, from the stored duration.
+    return lease.leaseDurationInHours;
+  }
   if (isMonitoredLease(lease)) {
     const start = DateTime.fromISO(lease.startDate, { zone: "utc" });
     const expiration = lease.expirationDate

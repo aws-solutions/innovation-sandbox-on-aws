@@ -14,6 +14,7 @@ import {
 import { DynamoLeaseStore } from "@amzn/innovation-sandbox-commons/data/lease/dynamo-lease-store.js";
 import type { LeaseUpdateMonitoringOwnedFieldsProps } from "@amzn/innovation-sandbox-commons/data/lease/lease-store.js";
 import {
+  leaseDurationFromDates,
   PersistedLease,
   PersistedMonitoredLease,
 } from "@amzn/innovation-sandbox-commons/data/lease/lease.js";
@@ -3243,7 +3244,10 @@ describe("performAccountMonitoringScan", () => {
           reason: {
             type: "Expired",
             triggeredDurationThreshold: 12 * 24,
-            leaseDurationInHours: lease.leaseDurationInHours!,
+            leaseDurationInHours: leaseDurationFromDates(
+              lease.startDate,
+              lease.expirationDate,
+            )!,
           },
         }),
       ]);
@@ -3252,6 +3256,37 @@ describe("performAccountMonitoringScan", () => {
           triggeredBy: "DURATION",
           action: "FREEZE_ACCOUNT",
           thresholdHoursRemaining: 12 * 24,
+        }),
+      ]);
+    });
+
+    it("reports the hours from the dates on a freeze alert for a lease with no stored duration", async () => {
+      // One clock read, so the dates are exactly 72 hours apart.
+      const scanStart = now();
+      const lease = {
+        ...monitoredLeasesBase[0]!,
+        leaseDurationInHours: undefined,
+        budgetThresholds: [],
+        startDate: scanStart.minus({ days: 2 }).toISO(),
+        expirationDate: scanStart.plus({ days: 1 }).toISO(),
+        lastCheckedDate: scanStart.minus({ hours: 36 }).toISO(),
+        durationThresholds: [
+          { hoursRemaining: 2 * 24, action: "FREEZE_ACCOUNT" },
+        ] as DurationThreshold[],
+      };
+      leaseStore().findByStatus.returns({ Active: [lease] });
+
+      await performAccountMonitoringScan({} as any, mockContext(testEnv));
+
+      expect(sentEvents()).toEqual([
+        new LeaseFreezingThresholdBreachedAlert({
+          leaseId: { userEmail: lease.userEmail, uuid: lease.uuid },
+          accountId: lease.awsAccountId,
+          reason: {
+            type: "Expired",
+            triggeredDurationThreshold: 2 * 24,
+            leaseDurationInHours: 72,
+          },
         }),
       ]);
     });

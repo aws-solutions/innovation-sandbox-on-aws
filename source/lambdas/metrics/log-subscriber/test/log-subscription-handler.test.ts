@@ -351,7 +351,13 @@ describe("log-subscription-handler", () => {
     );
   });
 
-  it("should process DeploymentSummary log and send metric", async () => {
+  it.each([
+    ["source", "source"],
+    ["cloudformation_s3", "cloudformation_s3"],
+    ["launch_wizard", "launch_wizard"],
+    [undefined, undefined],
+    ["unrecognized", undefined],
+  ])("forwards deployment method %j", async (deploymentMethod, expected) => {
     const mockResponse = new Response(JSON.stringify({ success: true }), {
       status: 200,
     });
@@ -359,6 +365,7 @@ describe("log-subscription-handler", () => {
 
     const logMessage = JSON.stringify({
       logDetailType: "DeploymentSummary",
+      deploymentMethod,
       numM2mClients: 4,
       numLeaseTemplates: 5,
       numLeaseTemplatesWithBlueprint: 3,
@@ -395,6 +402,8 @@ describe("log-subscription-handler", () => {
         cleanup: 1,
         quarantine: 0,
       },
+      organizationId: "o-exampleorg",
+      isbManagedRegions: ["eu-west-1", "us-east-2"],
       additionalAllowedServicesList: ["sts:*", "support:*"],
       bedrockInferenceProfilePatternsList: ["*", "us.*"],
       numTemplatesWithSharing: 2,
@@ -445,14 +454,20 @@ describe("log-subscription-handler", () => {
 
     const callArgs = vi.mocked(fetch).mock.calls[0];
     const bodyData = JSON.parse(callArgs![1]!.body as string);
+    if (expected === undefined) {
+      expect(bodyData.context).not.toHaveProperty("deploymentMethod");
+    } else {
+      expect(bodyData.context.deploymentMethod).toBe(expected);
+    }
     expect(bodyData).toMatchObject({
       event_name: "DeploymentSummary",
-      context_version: 5,
+      context_version: 6,
       context: {
         numM2mClients: 4,
         allowUserLeaseTermination: true,
         leaseRequestWindowHours: 168,
         maxLeaseRequestsPerWindow: 10,
+        isbManagedRegions: ["eu-west-1", "us-east-2"],
         additionalAllowedServicesList: ["sts:*", "support:*"],
         bedrockInferenceProfilePatternsList: ["*", "us.*"],
         leaseSharingEnabled: true,
@@ -493,6 +508,7 @@ describe("log-subscription-handler", () => {
         notificationFailuresSns: 1,
       },
     });
+    expect(bodyData.context).not.toHaveProperty("organizationId");
   });
 
   it("should process CostReporting log and send metric", async () => {
