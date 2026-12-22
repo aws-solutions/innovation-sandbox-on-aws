@@ -26,6 +26,7 @@ import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/Co
 import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
 import { useUser } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
 import { useVersionCheck } from "@amzn/innovation-sandbox-frontend/hooks/useVersion";
+import { hasRoleAtOrAbove } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 const LARGE_DISPLAY_MINIMUM_WIDTH = 688;
 
@@ -61,8 +62,9 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
   }, [queryClient]);
 
   const navigation = useMemo(() => {
-    const isAdmin = user?.roles?.includes("Admin");
-    const isManager = user?.roles?.includes("Manager");
+    const roles = user?.roles ?? [];
+    const isAdmin = hasRoleAtOrAbove(roles, "Admin");
+    const isManagerOrAdmin = hasRoleAtOrAbove(roles, "Manager");
     const navigationItems: SideNavigationProps.Item[] = [];
 
     // Home (all users)
@@ -72,7 +74,7 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
     );
 
     // Manager and Admin items
-    if (isManager || isAdmin) {
+    if (isManagerOrAdmin) {
       navigationItems.push(
         { type: "divider" },
         {
@@ -109,7 +111,7 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
     }
 
     // Settings (Manager and Admin)
-    if (isManager || isAdmin) {
+    if (isManagerOrAdmin) {
       navigationItems.push({
         href: "/settings",
         text: "Settings",

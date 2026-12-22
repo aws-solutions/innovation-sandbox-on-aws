@@ -9,6 +9,7 @@ import { BrowserRouter as Router } from "react-router";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { Home } from "@amzn/innovation-sandbox-frontend/domains/home/pages/Home";
+import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/CognitoAuthService";
 import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
 import { ModalProvider } from "@amzn/innovation-sandbox-frontend/hooks/useModal";
 import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
@@ -16,6 +17,11 @@ import { createActiveLease } from "@amzn/innovation-sandbox-frontend/mocks/facto
 import { mockLeaseApi } from "@amzn/innovation-sandbox-frontend/mocks/mockApi";
 import { server } from "@amzn/innovation-sandbox-frontend/mocks/server";
 import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
+import {
+  authenticated,
+  mockAuthenticatedUser,
+} from "@amzn/innovation-sandbox-frontend-test/utils/cognitoFixtures";
+import type { IsbRole } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 const mockNavigate = vi.fn();
 const mockSetBreadcrumb = vi.fn();
@@ -151,4 +157,27 @@ describe("Home", () => {
 
     expect(mockNavigate).toHaveBeenCalledWith("/request");
   });
+
+  // The roles claim lists a user's groups in no guaranteed order; the page
+  // follows the highest role.
+  test.each<[IsbRole[], { approvals: boolean; accounts: boolean }]>([
+    [["User", "Admin"], { approvals: true, accounts: true }],
+    [["User", "Manager"], { approvals: true, accounts: false }],
+  ])(
+    "shows the panels and actions of the highest role for roles %j",
+    async (roles, expected) => {
+      vi.mocked(CognitoAuthService.getCurrentUser).mockResolvedValueOnce(
+        authenticated({ ...mockAuthenticatedUser, roles }),
+      );
+      renderComponent();
+
+      // "Assign lease" needs Manager or above, so its presence also shows the
+      // user has loaded.
+      expect(await screen.findByText("Assign lease")).toBeInTheDocument();
+      expect(screen.queryByText("Approvals") !== null).toBe(expected.approvals);
+      expect(screen.queryByText("Manage accounts") !== null).toBe(
+        expected.accounts,
+      );
+    },
+  );
 });
