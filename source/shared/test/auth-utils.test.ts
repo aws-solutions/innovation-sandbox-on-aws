@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildM2mSyntheticEmail,
   getHighestRole,
+  getRolesAtOrBelow,
+  hasRoleAtOrAbove,
   isAdminOrManager,
   type IsbRole,
   IsbRoleSchema,
@@ -189,5 +191,29 @@ describe("isAdminOrManager", () => {
         roles: [...roles],
       }),
     ).toBe(expected);
+  });
+});
+
+describe("getRolesAtOrBelow", () => {
+  it.each([
+    ["Admin", ["Admin", "Manager", "User"]],
+    ["Manager", ["Manager", "User"]],
+    ["User", ["User"]],
+  ] as const)("%s -> %j", (role, expected) => {
+    expect(getRolesAtOrBelow(role)).toEqual(expected);
+  });
+});
+
+describe("hasRoleAtOrAbove", () => {
+  it.each([
+    [["Admin"], "Manager", true],
+    [["Manager"], "Manager", true],
+    [["User", "Admin"], "Admin", true],
+    [["User"], "Manager", false],
+    [["Manager"], "Admin", false],
+    [["User"], "User", true],
+    [[], "User", false],
+  ] as const)("roles %j, minimum %s -> %s", (roles, minimum, expected) => {
+    expect(hasRoleAtOrAbove(roles, minimum)).toBe(expected);
   });
 });

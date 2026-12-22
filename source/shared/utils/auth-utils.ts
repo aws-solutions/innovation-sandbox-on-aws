@@ -16,6 +16,22 @@ export function getHighestRole(roles: readonly IsbRole[]): IsbRole | undefined {
   return ROLES_BY_PRECEDENCE.find((role) => roles.includes(role));
 }
 
+/**
+ * Returns `role` and every role below it, highest first. Access is nested:
+ * a role grants everything the roles below it grant.
+ */
+export function getRolesAtOrBelow(role: IsbRole): IsbRole[] {
+  return ROLES_BY_PRECEDENCE.slice(ROLES_BY_PRECEDENCE.indexOf(role));
+}
+
+/** True when `roles` includes `minimum` or a role above it. */
+export function hasRoleAtOrAbove(
+  roles: readonly IsbRole[],
+  minimum: IsbRole,
+): boolean {
+  return roles.some((role) => getRolesAtOrBelow(role).includes(minimum));
+}
+
 export const IdcIdentitySchema = z.object({
   type: z.literal("user"),
   email: z.email(),
@@ -80,7 +96,7 @@ export function isM2MUser(user: IsbUser): user is M2MIdentity {
 }
 
 export function isAdminOrManager(user: IsbUser): boolean {
-  return user.roles.includes("Admin") || user.roles.includes("Manager");
+  return hasRoleAtOrAbove(user.roles, "Manager");
 }
 
 export function getUserEmail(user: IsbUser): string {
