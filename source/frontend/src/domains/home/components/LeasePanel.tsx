@@ -25,7 +25,7 @@ import { useLeaseActions } from "@amzn/innovation-sandbox-frontend/domains/lease
 import {
   isSandboxSpaceAssignee,
   isSandboxSpaceAvailable,
-  isSandboxSpacesGloballyUsable,
+  isSandboxSpacesUsable,
   SANDBOX_SPACE_ASSIGNEE_ONLY_REASON,
   sandboxSpacePath,
 } from "@amzn/innovation-sandbox-frontend/domains/sandbox-agent/helpers";
@@ -44,13 +44,13 @@ interface LeasePanelProps {
 
 export const LeasePanel = ({ lease }: LeasePanelProps) => {
   const { hasAnyAction } = useLeaseActions(lease);
-  const { user } = useUser();
+  const { user, actingRole } = useUser();
   const navigate = useNavigate();
   const { data: config } = useGetConfigurations();
   const isOwner = isLeaseOwner(lease, user);
   const showOpenSpaceAction =
     isSandboxSpaceAvailable(lease) &&
-    isSandboxSpacesGloballyUsable(config?.agent.sandboxSpacesEnabled);
+    isSandboxSpacesUsable(config?.agent.sandboxSpacesEnabled, actingRole);
   const isAssignee = isSandboxSpaceAssignee(lease, user);
 
   return (

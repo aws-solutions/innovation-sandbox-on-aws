@@ -8,6 +8,7 @@ import {
   signOut,
 } from "aws-amplify/auth";
 
+import { setStoredActingRole } from "@amzn/innovation-sandbox-frontend/helpers/acting-role";
 import { resetApiSingletons } from "@amzn/innovation-sandbox-frontend/helpers/apiSingletons";
 import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
 import {
@@ -112,6 +113,7 @@ export class CognitoAuthService {
     // and a memoized SigV4 credential stays valid past logout, so a stale client
     // must not survive into the next session.
     resetApiSingletons();
+    setStoredActingRole(undefined);
     await signOut({
       global: false,
       oauth: { redirectUrl: getConfig().AwsAccessPortalUrl },

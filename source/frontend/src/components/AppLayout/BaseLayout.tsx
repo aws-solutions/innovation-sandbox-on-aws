@@ -13,6 +13,7 @@ import { ReactNode, useCallback, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import logo from "@amzn/innovation-sandbox-frontend/assets/images/logo.png";
+import { ActingRoleBanner } from "@amzn/innovation-sandbox-frontend/components/ActingRoleBanner";
 import { useAppContext } from "@amzn/innovation-sandbox-frontend/components/AppContext/context";
 import { AppLayoutProps } from "@amzn/innovation-sandbox-frontend/components/AppLayout";
 import { AppLayoutProvider } from "@amzn/innovation-sandbox-frontend/components/AppLayout/AppLayoutContext";
@@ -24,8 +25,10 @@ import { ApprovalsBadge } from "@amzn/innovation-sandbox-frontend/domains/leases
 import { SettingsBadge } from "@amzn/innovation-sandbox-frontend/domains/settings/components/SettingsBadge";
 import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/CognitoAuthService";
 import { getConfig } from "@amzn/innovation-sandbox-frontend/helpers/config";
+import { useActingRole } from "@amzn/innovation-sandbox-frontend/hooks/useActingRole";
 import { useUser } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
 import { useVersionCheck } from "@amzn/innovation-sandbox-frontend/hooks/useVersion";
+import { hasRoleAtOrAbove } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 const LARGE_DISPLAY_MINIMUM_WIDTH = 688;
 
@@ -38,6 +41,7 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
   const location = useLocation();
   const { breadcrumb } = useAppContext();
   const { user } = useUser();
+  const { availableRoles, actingRole, actAs } = useActingRole();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(
     window.innerWidth > LARGE_DISPLAY_MINIMUM_WIDTH,
@@ -61,8 +65,9 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
   }, [queryClient]);
 
   const navigation = useMemo(() => {
-    const isAdmin = user?.roles?.includes("Admin");
-    const isManager = user?.roles?.includes("Manager");
+    const roles = user?.roles ?? [];
+    const isAdmin = hasRoleAtOrAbove(roles, "Admin");
+    const isManagerOrAdmin = hasRoleAtOrAbove(roles, "Manager");
     const navigationItems: SideNavigationProps.Item[] = [];
 
     // Home (all users)
@@ -72,7 +77,7 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
     );
 
     // Manager and Admin items
-    if (isManager || isAdmin) {
+    if (isManagerOrAdmin) {
       navigationItems.push(
         { type: "divider" },
         {
@@ -109,7 +114,7 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
     }
 
     // Settings (Manager and Admin)
-    if (isManager || isAdmin) {
+    if (isManagerOrAdmin) {
       navigationItems.push({
         href: "/settings",
         text: "Settings",
@@ -180,6 +185,9 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
           title="Innovation Sandbox on AWS"
           logo={logo}
           user={user}
+          availableRoles={availableRoles}
+          actingRole={actingRole}
+          onActAs={actAs}
           onExit={onExit}
         />
       </Box>
@@ -192,7 +200,12 @@ export const BaseLayout = ({ children }: AppLayoutProps) => {
         tools={toolsContent}
         toolsOpen={toolsOpen}
         onToolsChange={({ detail }) => setToolsOpen(detail.open)}
-        notifications={<MaintenanceBanner />}
+        notifications={
+          <>
+            <MaintenanceBanner />
+            <ActingRoleBanner />
+          </>
+        }
         breadcrumbs={
           <BreadcrumbGroup
             items={breadcrumb}

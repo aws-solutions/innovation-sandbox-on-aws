@@ -23,10 +23,15 @@ import { rbacAuthorizer } from "@amzn/innovation-sandbox-commons/lambda/middlewa
 import { JSendResponse } from "@amzn/innovation-sandbox-commons/types/isb-types.js";
 import { parseM2mAssumedRoleArn } from "@amzn/innovation-sandbox-commons/utils/m2m-role-arn.js";
 import {
+  type IsbRole,
   type IsbUser,
+  ACTING_ROLE_HEADER,
   COGNITO_IDC_USER_ID_CLAIM,
   COGNITO_ISB_ROLES_CLAIM,
+  getHighestRole,
+  getRolesAtOrBelow,
   getUserEmail,
+  IsbRoleSchema,
   m2mRoleTierToRoles,
   parseRolesClaim,
   resolveEmailFromClaims,
@@ -64,6 +69,11 @@ export type IsbApiContext<T extends BaseApiLambdaEnvironment> =
     APIGatewayEventRequestContextWithAuthorizer<APIGatewayRequestAuthorizerEvent> & {
       user: IsbUser;
       globalConfig: GlobalConfig;
+      /**
+       * Set when a signed-in user acts as a lower role: `user.roles` then
+       * holds only `role`, and `tokenRoles` keeps the roles in the ID token.
+       */
+      actingAs?: { role: IsbRole; tokenRoles: IsbRole[] };
     };
 
 export default function apiMiddlewareBundle<T extends BaseApiLambdaSchema>(
@@ -90,7 +100,7 @@ export default function apiMiddlewareBundle<T extends BaseApiLambdaSchema>(
         },
       }),
     )
-    .use(captureIsbUser())
+    .use(captureIsbUser(logger))
     .use(isbConfigMiddleware())
     .use(rbacAuthorizer())
     .use(captureAPIRequestLogFields(logger))
@@ -108,12 +118,16 @@ const UserClaimsSchema = z.object({
   [COGNITO_ISB_ROLES_CLAIM]: z.string(),
 });
 
-function captureIsbUser<T extends BaseApiLambdaEnvironment>(): MiddlewareObj<
-  APIGatewayProxyEvent,
-  any,
-  Error,
-  IsbApiContext<T>
-> {
+function readActingRoleHeader(event: APIGatewayProxyEvent): string | null {
+  const entry = Object.entries(event.headers ?? {}).find(
+    ([name, value]) => name.toLowerCase() === ACTING_ROLE_HEADER && value,
+  );
+  return entry?.[1] ?? null;
+}
+
+function captureIsbUser<T extends BaseApiLambdaEnvironment>(
+  logger: Logger,
+): MiddlewareObj<APIGatewayProxyEvent, any, Error, IsbApiContext<T>> {
   const captureIsbUserBefore: MiddlewareFn<
     APIGatewayProxyEvent,
     any,
@@ -135,7 +149,21 @@ function captureIsbUser<T extends BaseApiLambdaEnvironment>(): MiddlewareObj<
     );
 
     if (m2m) {
-      // Hybrid request guard: M2M IAM principals must NOT carry x-isb-identity.
+      // M2M IAM principals carry their role in the assumed-role ARN and must
+      // NOT send x-isb-identity or x-isb-acting-role.
+      if (readActingRoleHeader(request.event)) {
+        throw createHttpJSendError({
+          statusCode: 400,
+          errorType: "ValidationError",
+          data: {
+            errors: [
+              {
+                message: `${ACTING_ROLE_HEADER} header is not permitted on M2M requests.`,
+              },
+            ],
+          },
+        });
+      }
       if (readIdentityHeader(request.event)) {
         throw createHttpJSendError({
           statusCode: 400,
@@ -210,13 +238,42 @@ function captureIsbUser<T extends BaseApiLambdaEnvironment>(): MiddlewareObj<
         data: { errors: [{ message: "No valid ISB role on user token." }] },
       });
     }
+    // A user may act as any role at or below the highest one in the verified
+    // token. Access is nested, so narrowing to a single role grants exactly
+    // what a user holding only that role gets, and never more than the token.
+    const requestedRole = readActingRoleHeader(request.event);
+    let actingAs: IsbApiContext<T>["actingAs"];
+    if (requestedRole !== null) {
+      const parsedRole = IsbRoleSchema.safeParse(requestedRole);
+      const highestRole = getHighestRole(roles);
+      if (
+        !parsedRole.success ||
+        highestRole === undefined ||
+        !getRolesAtOrBelow(highestRole).includes(parsedRole.data)
+      ) {
+        logger.warn("Rejected an acting role the caller does not hold", {
+          user: email,
+          requestedRole,
+          tokenRoles: roles,
+        });
+        throw createHttpJSendError({
+          statusCode: 403,
+          errorType: "AccessDeniedError",
+          data: {
+            errors: [{ message: "The requested role is not available." }],
+          },
+        });
+      }
+      actingAs = { role: parsedRole.data, tokenRoles: roles };
+    }
+
     const user: IsbUser = {
       type: "user",
       email,
       userId: parsedClaims.data[COGNITO_IDC_USER_ID_CLAIM],
-      roles,
+      roles: actingAs ? [actingAs.role] : roles,
     };
-    Object.assign(request.context, { user });
+    Object.assign(request.context, { user, actingAs });
   };
 
   return {
@@ -239,7 +296,7 @@ function captureAPIRequestLogFields<T extends BaseApiLambdaEnvironment>(
     IsbApiContext<T>
   > = async (request): Promise<void> => {
     const { event } = request;
-    const { user } = request.context;
+    const { user, actingAs } = request.context;
 
     logger.appendKeys({
       path: event.path,
@@ -248,6 +305,10 @@ function captureAPIRequestLogFields<T extends BaseApiLambdaEnvironment>(
       user: getUserEmail(user),
       userGroups: user.roles,
       authType: user.type,
+      ...(actingAs && {
+        actingRole: actingAs.role,
+        tokenRoles: actingAs.tokenRoles,
+      }),
     });
   };
 

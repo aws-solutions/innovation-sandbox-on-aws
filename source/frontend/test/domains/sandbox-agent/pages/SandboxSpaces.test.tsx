@@ -22,6 +22,7 @@ import {
 } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
 import { createConfiguration } from "@amzn/innovation-sandbox-frontend/mocks/factories/configurationFactory";
 import { renderWithQueryClient } from "@amzn/innovation-sandbox-frontend/setupTests";
+import type { IsbRole } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 vi.mock("@amzn/innovation-sandbox-frontend/domains/leases/hooks");
 vi.mock("@amzn/innovation-sandbox-frontend/domains/sandbox-agent/hooks");
@@ -39,7 +40,15 @@ const owner: IdcIdentity = {
   roles: ["User"],
 };
 
-const mockCurrentUser = (user: IdcIdentity | undefined) => {
+// Mirrors useUser: while acting, `user.roles` and `roles` hold only the acting
+// role and `tokenRoles` keeps the roles from the ID token.
+const mockCurrentUser = (
+  tokenUser: IdcIdentity | undefined,
+  actingRole?: IsbRole,
+) => {
+  const tokenRoles = tokenUser?.roles ?? [];
+  const user =
+    tokenUser && actingRole ? { ...tokenUser, roles: [actingRole] } : tokenUser;
   const roles = user?.roles ?? [];
   vi.mocked(useUser).mockReturnValue({
     user,
@@ -50,6 +59,8 @@ const mockCurrentUser = (user: IdcIdentity | undefined) => {
     isLoading: false,
     isUser: roles.includes("User"),
     roles,
+    tokenRoles,
+    actingRole,
   });
 };
 const routeLeaseId = base64EncodeCompositeKey({
@@ -442,6 +453,19 @@ describe("SandboxSpaces", () => {
     renderSandboxSpaces();
 
     expect(screen.getByText("Sandbox Space unavailable")).toBeVisible();
+    expect(useAgentHistory).not.toHaveBeenCalled();
+    expect(useAgentWebSocket).not.toHaveBeenCalled();
+  });
+
+  it("does not start transport while the user acts as a lower role", () => {
+    mockCurrentUser({ ...owner, roles: ["User", "Admin"] }, "User");
+
+    renderSandboxSpaces();
+
+    expect(screen.getByText("Sandbox Space unavailable")).toBeVisible();
+    expect(
+      screen.getByText(/unavailable while you view the app as a lower role/),
+    ).toBeVisible();
     expect(useAgentHistory).not.toHaveBeenCalled();
     expect(useAgentWebSocket).not.toHaveBeenCalled();
   });

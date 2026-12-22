@@ -13,8 +13,12 @@ import {
 } from "@smithy/types";
 
 import { IsbClient, JSendErrorData } from "@amzn/innovation-sandbox-api-client";
-import { IDENTITY_HEADER } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
+import {
+  ACTING_ROLE_HEADER,
+  IDENTITY_HEADER,
+} from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
 
+import { getStoredActingRole } from "./acting-role";
 import { ApiError, NO_ACTIVE_SESSION_MESSAGE } from "./apiError";
 import { CognitoAuthService } from "./CognitoAuthService";
 import { ConfigData, getConfig } from "./config";
@@ -81,6 +85,10 @@ function addCognitoIdentityMiddleware(client: IsbClient): void {
         throw new Error("Expected an HTTP request before signing");
       }
       args.request.headers[IDENTITY_HEADER] = idToken;
+      const actingRole = getStoredActingRole();
+      if (actingRole) {
+        args.request.headers[ACTING_ROLE_HEADER] = actingRole;
+      }
       return next(args);
     },
     {

@@ -15,12 +15,16 @@ import { ActiveLeases } from "@amzn/innovation-sandbox-frontend/domains/home/com
 import { ApprovalsPanel } from "@amzn/innovation-sandbox-frontend/domains/home/components/ApprovalsPanel";
 import { useBreadcrumb } from "@amzn/innovation-sandbox-frontend/hooks/useBreadcrumb";
 import { useUser } from "@amzn/innovation-sandbox-frontend/hooks/useUser";
+import {
+  getHighestRole,
+  hasRoleAtOrAbove,
+} from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 export const Home = () => {
   const navigate = useNavigate();
   const setBreadcrumb = useBreadcrumb();
   const { setTools } = useAppLayoutContext();
-  const { user, isAdmin, isManager } = useUser();
+  const { roles } = useUser();
 
   useEffect(() => {
     setBreadcrumb([{ text: "Home", href: "/" }]);
@@ -28,7 +32,9 @@ export const Home = () => {
   }, []);
 
   const body = () => {
-    if (user?.roles?.includes("Admin")) {
+    const highestRole = getHighestRole(roles);
+
+    if (highestRole === "Admin") {
       return (
         <SpaceBetween size="m">
           <Divider />
@@ -41,7 +47,7 @@ export const Home = () => {
       );
     }
 
-    if (user?.roles?.includes("Manager")) {
+    if (highestRole === "Manager") {
       return (
         <SpaceBetween size="m">
           <Divider />
@@ -70,7 +76,7 @@ export const Home = () => {
               <Button onClick={() => navigate("/request")}>
                 Request lease
               </Button>
-              {(isAdmin || isManager) && (
+              {hasRoleAtOrAbove(roles, "Manager") && (
                 <Button onClick={() => navigate("/assign")}>
                   Assign lease
                 </Button>

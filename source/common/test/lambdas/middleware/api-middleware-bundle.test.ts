@@ -38,10 +38,12 @@ import {
 } from "@amzn/innovation-sandbox-commons/test/lambdas/utils.js";
 import { buildM2mAssumedRoleArn } from "@amzn/innovation-sandbox-commons/utils/m2m-role-arn.js";
 import {
+  ACTING_ROLE_HEADER,
   COGNITO_IDC_USER_ID_CLAIM,
   COGNITO_ISB_ROLES_CLAIM,
   COGNITO_USERNAME_CLAIM,
   IDENTITY_HEADER,
+  type IsbRole,
   isM2MUser,
 } from "@amzn/innovation-sandbox-shared/utils/auth-utils.js";
 import { Logger } from "@aws-lambda-powertools/logger";
@@ -253,6 +255,110 @@ describe("apiMiddlewareBundle", () => {
     });
   });
 
+  describe("Acting role (x-isb-acting-role header)", () => {
+    const userEvent = (
+      tokenRoles: IsbRole[],
+      actingRole: string,
+      { httpMethod = "GET", path = "/leases" } = {},
+    ) =>
+      createAPIGatewayProxyEvent({
+        httpMethod,
+        path,
+        headers: {
+          [IDENTITY_HEADER]: encodeTestToken({
+            sub: SUB,
+            email: "user@example.com",
+            [COGNITO_IDC_USER_ID_CLAIM]: "user-id-1",
+            [COGNITO_ISB_ROLES_CLAIM]: JSON.stringify(tokenRoles),
+          }),
+          [ACTING_ROLE_HEADER]: actingRole,
+        },
+        identity: { cognitoAuthenticationProvider },
+      });
+
+    it.each<[IsbRole[], IsbRole]>([
+      [["Admin"], "Manager"],
+      [["Admin"], "User"],
+      [["Manager"], "User"],
+      [["Admin"], "Admin"],
+      // A user in several groups may act as any role up to the highest one,
+      // including a role whose group they are not in.
+      [["User", "Admin"], "Manager"],
+    ])(
+      "narrows token roles %j to the acting role %s",
+      async (tokenRoles, actingRole) => {
+        const handler = createHandler(async (_event, context) => {
+          expect(context.user.roles).toEqual([actingRole]);
+          expect(context.actingAs).toEqual({ role: actingRole, tokenRoles });
+          return { statusCode: 200, body: "{}" };
+        });
+
+        const response = await handler(
+          userEvent(tokenRoles, actingRole),
+          {} as any,
+        );
+        expect(response.statusCode).toBe(200);
+      },
+    );
+
+    it("authorizes the route against the acting role", async () => {
+      // GET /accounts is Admin-only.
+      const handlerFn = vi.fn();
+      const handler = createHandler(handlerFn);
+
+      const response = await handler(
+        userEvent(["Admin"], "User", { path: "/accounts" }),
+        {} as any,
+      );
+
+      expect(response.statusCode).toBe(403);
+      expect(handlerFn).not.toHaveBeenCalled();
+    });
+
+    it.each<[IsbRole[], string]>([
+      [["Manager"], "Admin"],
+      [["User"], "Manager"],
+      [["User"], "Admin"],
+      [["Admin"], "SuperAdmin"],
+      [["Admin"], "admin"],
+    ])(
+      "returns 403 and logs when token roles %j request %s",
+      async (tokenRoles, actingRole) => {
+        const warnSpy = vi.spyOn(logger, "warn");
+        const handlerFn = vi.fn();
+        const handler = createHandler(handlerFn);
+
+        const response = await handler(
+          userEvent(tokenRoles, actingRole),
+          {} as any,
+        );
+
+        expect(response.statusCode).toBe(403);
+        expect(handlerFn).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledWith(
+          "Rejected an acting role the caller does not hold",
+          {
+            user: "user@example.com",
+            requestedRole: actingRole,
+            tokenRoles,
+          },
+        );
+      },
+    );
+
+    it("treats an empty header as absent", async () => {
+      const event = userEvent(["User", "Admin"], "");
+      const handler = createHandler(async (_event, context) => {
+        expect(context.user.roles).toEqual(["User", "Admin"]);
+        expect(context.actingAs).toBeUndefined();
+        return { statusCode: 200, body: "{}" };
+      });
+
+      const response = await handler(event, {} as any);
+      expect(response.statusCode).toBe(200);
+    });
+  });
+
   describe("M2M path (assumed-role IAM principal)", () => {
     it("parses a per-client admin role ARN into an M2M identity", async () => {
       const event = createAPIGatewayProxyEvent({
@@ -335,6 +441,23 @@ describe("apiMiddlewareBundle", () => {
       expect(response.statusCode).toBe(400);
     });
 
+    it("returns 400 when an M2M IAM principal sends x-isb-acting-role", async () => {
+      const event = createAPIGatewayProxyEvent({
+        httpMethod: "GET",
+        path: "/accounts",
+        headers: { [ACTING_ROLE_HEADER]: "User" },
+        identity: { userArn: m2mAdminArn("deploy-pipeline") },
+      });
+
+      const handler = createHandler(async () => ({
+        statusCode: 200,
+        body: "{}",
+      }));
+
+      const response = await handler(event, {} as any);
+      expect(response.statusCode).toBe(400);
+    });
+
     it("matches M2M role names case-insensitively", async () => {
       const event = createAPIGatewayProxyEvent({
         httpMethod: "GET",
@@ -385,6 +508,41 @@ describe("apiMiddlewareBundle", () => {
           user: "user@example.com",
           userGroups: ["Admin"],
           authType: "user",
+        }),
+      );
+    });
+
+    it("appends the acting role and the token roles when acting as a lower role", async () => {
+      const event = createAPIGatewayProxyEvent({
+        httpMethod: "GET",
+        path: "/leases",
+        headers: {
+          [IDENTITY_HEADER]: encodeTestToken({
+            sub: SUB,
+            email: "user@example.com",
+            [COGNITO_IDC_USER_ID_CLAIM]: "user-id-1",
+            [COGNITO_ISB_ROLES_CLAIM]: JSON.stringify(["Admin"]),
+          }),
+          [ACTING_ROLE_HEADER]: "User",
+        },
+        identity: { cognitoAuthenticationProvider },
+      });
+
+      const appendKeysSpy = vi.spyOn(logger, "appendKeys");
+
+      const handler = createHandler(async () => ({
+        statusCode: 200,
+        body: "{}",
+      }));
+
+      await handler(event, {} as any);
+
+      expect(appendKeysSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: "user@example.com",
+          userGroups: ["User"],
+          actingRole: "User",
+          tokenRoles: ["Admin"],
         }),
       );
     });

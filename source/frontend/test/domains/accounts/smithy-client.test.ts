@@ -12,13 +12,18 @@ import {
   SmithyAccountClient,
 } from "@amzn/innovation-sandbox-frontend/domains/accounts/smithy-client";
 import { CleanupReportView } from "@amzn/innovation-sandbox-frontend/domains/accounts/types";
+import { setStoredActingRole } from "@amzn/innovation-sandbox-frontend/helpers/acting-role";
 import { ApiError } from "@amzn/innovation-sandbox-frontend/helpers/apiError";
 import { ConfigData } from "@amzn/innovation-sandbox-frontend/helpers/config";
 import {
   MOCK_ID_TOKEN,
   mockCognitoCredentials,
 } from "@amzn/innovation-sandbox-frontend-test/utils/cognitoFixtures";
-import { IDENTITY_HEADER } from "@amzn/innovation-sandbox-shared/utils/auth-utils";
+import { installMemorySessionStorage } from "@amzn/innovation-sandbox-frontend-test/utils/memorySessionStorage";
+import {
+  ACTING_ROLE_HEADER,
+  IDENTITY_HEADER,
+} from "@amzn/innovation-sandbox-shared/utils/auth-utils";
 
 const mockGetIdToken = vi.fn();
 const mockGetCredentials = vi.fn();
@@ -126,6 +131,29 @@ describe("generated Account client", () => {
       expect.arrayContaining(["host", IDENTITY_HEADER]),
     );
     expect(page).toEqual({ result: [account], nextPageIdentifier: null });
+  });
+
+  describe("acting role header", () => {
+    installMemorySessionStorage();
+
+    it("sends and signs the acting role while the user acts as a lower role", async () => {
+      setStoredActingRole("User");
+      try {
+        await createSmithyClient().listAccounts();
+      } finally {
+        setStoredActingRole(undefined);
+      }
+
+      const request = fetchedRequest();
+      expect(request.headers.get(ACTING_ROLE_HEADER)).toBe("User");
+      expect(signedHeaders(request)).toContain(ACTING_ROLE_HEADER);
+    });
+
+    it("omits the acting role header when the user acts as themselves", async () => {
+      await createSmithyClient().listAccounts();
+
+      expect(fetchedRequest().headers.has(ACTING_ROLE_HEADER)).toBe(false);
+    });
   });
 
   it("passes resourceLock through untouched (isCleanupLockActive depends on it)", async () => {

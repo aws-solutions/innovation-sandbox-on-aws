@@ -8,7 +8,12 @@ import {
 } from "aws-amplify/auth";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  getStoredActingRole,
+  setStoredActingRole,
+} from "@amzn/innovation-sandbox-frontend/helpers/acting-role";
 import { CognitoAuthService } from "@amzn/innovation-sandbox-frontend/helpers/CognitoAuthService";
+import { installMemorySessionStorage } from "@amzn/innovation-sandbox-frontend-test/utils/memorySessionStorage";
 
 // aws-amplify/auth is mocked globally in setupTests.tsx.
 // We override individual mocks per test below.
@@ -288,6 +293,19 @@ describe("CognitoAuthService", () => {
   });
 
   describe("logout", () => {
+    describe("with a working sessionStorage", () => {
+      installMemorySessionStorage();
+
+      it("ends any acting role", async () => {
+        setStoredActingRole("User");
+        expect(getStoredActingRole()).toBe("User");
+
+        await CognitoAuthService.logout();
+
+        expect(getStoredActingRole()).toBeUndefined();
+      });
+    });
+
     it("signs out through Cognito before redirecting to the access portal", async () => {
       await CognitoAuthService.logout();
 

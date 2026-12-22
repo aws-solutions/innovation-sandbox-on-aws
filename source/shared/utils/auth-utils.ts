@@ -16,6 +16,22 @@ export function getHighestRole(roles: readonly IsbRole[]): IsbRole | undefined {
   return ROLES_BY_PRECEDENCE.find((role) => roles.includes(role));
 }
 
+/**
+ * Returns `role` and every role below it, highest first. Access is nested:
+ * a role grants everything the roles below it grant.
+ */
+export function getRolesAtOrBelow(role: IsbRole): IsbRole[] {
+  return ROLES_BY_PRECEDENCE.slice(ROLES_BY_PRECEDENCE.indexOf(role));
+}
+
+/** True when `roles` includes `minimum` or a role above it. */
+export function hasRoleAtOrAbove(
+  roles: readonly IsbRole[],
+  minimum: IsbRole,
+): boolean {
+  return roles.some((role) => getRolesAtOrBelow(role).includes(minimum));
+}
+
 export const IdcIdentitySchema = z.object({
   type: z.literal("user"),
   email: z.email(),
@@ -46,6 +62,13 @@ export const COGNITO_IDC_USER_NAME_CLAIM = "custom:idc_user_name";
  * claims; redacted from request logs by the sanitizer middleware.
  */
 export const IDENTITY_HEADER = "x-isb-identity";
+/**
+ * Optional HTTP header naming the role a signed-in user acts as, so an
+ * administrator or manager can use the web UI as a lower role. The API grants
+ * it only when it is at or below the highest role in the verified ID token,
+ * and narrows the caller's roles to it; M2M callers may not send it.
+ */
+export const ACTING_ROLE_HEADER = "x-isb-acting-role";
 // Uses email format because fields like createdBy validate with z.string().email().
 // The .local TLD is reserved (RFC 6762) and cannot receive real email.
 export const M2M_EMAIL_DOMAIN = "automation.local";
@@ -80,7 +103,7 @@ export function isM2MUser(user: IsbUser): user is M2MIdentity {
 }
 
 export function isAdminOrManager(user: IsbUser): boolean {
-  return user.roles.includes("Admin") || user.roles.includes("Manager");
+  return hasRoleAtOrAbove(user.roles, "Manager");
 }
 
 export function getUserEmail(user: IsbUser): string {

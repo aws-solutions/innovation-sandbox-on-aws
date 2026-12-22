@@ -56,7 +56,7 @@ export const SandboxSpaces = () => {
   const isRouteLeaseKeyValid = routeLeaseKey.success;
   const leaseUuid = isRouteLeaseKeyValid ? routeLeaseKey.data.uuid : "";
   const setBreadcrumb = useBreadcrumb();
-  const { user, isLoading: isLoadingUser } = useUser();
+  const { user, actingRole, isLoading: isLoadingUser } = useUser();
   const leaseQuery = useGetLeaseById(
     isRouteLeaseKeyValid ? routeLeaseId : undefined,
   );
@@ -73,6 +73,11 @@ export const SandboxSpaces = () => {
 
   if (!isRouteLeaseKeyValid) {
     return <UnavailableSandboxSpace />;
+  }
+
+  // The agent connection uses the user's own role, not the acting role.
+  if (actingRole) {
+    return <SandboxSpaceUnavailableWhileActing />;
   }
 
   // Do not decide availability until every query the decision depends on has
@@ -156,6 +161,16 @@ const UnavailableSandboxSpace = () => (
   <ContentLayout header={<Header variant="h1">Sandbox Space</Header>}>
     <Alert header="Sandbox Space unavailable" type="warning">
       This Sandbox Space is available only to the active lease user.
+    </Alert>
+  </ContentLayout>
+);
+
+const SandboxSpaceUnavailableWhileActing = () => (
+  <ContentLayout header={<Header variant="h1">Sandbox Space</Header>}>
+    <Alert header="Sandbox Space unavailable" type="warning">
+      Sandbox Spaces run with your own role, so they are unavailable while you
+      view the app as a lower role. Return to your role to open this Sandbox
+      Space.
     </Alert>
   </ContentLayout>
 );
